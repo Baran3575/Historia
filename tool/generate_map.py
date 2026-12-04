@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-Generate world_provinces.json from Natural Earth 50m states (for large nations)
-and 110m countries (subdivided into HOI4-style city/region provinces via Voronoi
-Sutherland-Hodgman polygon clipping), with automatic land + strait adjacency.
+Generate ~5,000 world provinces from Natural Earth 50m countries and 50m states
+using area-weighted Voronoi polygon subdivision and spatial-hash adjacency.
 """
 import json
 import math
@@ -42,196 +41,41 @@ ADMIN1_ISO_MAP = {
     "South Africa": "ZAF",
 }
 
-# Real-world city/province seeds (name, lon, lat, is_urban) for HOI4-style subdivision
-COUNTRY_SEEDS = {
-    "TUR": [
-        ("Istanbul", 28.98, 41.01, True),
-        ("Edirne", 26.56, 41.67, False),
-        ("Bursa", 29.06, 40.19, False),
-        ("Izmir", 27.14, 38.42, True),
-        ("Ankara", 32.86, 39.93, True),
-        ("Antalya", 30.71, 36.89, False),
-        ("Konya", 32.49, 37.87, False),
-        ("Adana", 35.33, 37.00, False),
-        ("Samsun", 36.33, 41.29, False),
-        ("Trabzon", 39.72, 41.00, False),
-        ("Erzurum", 41.27, 39.90, False),
-        ("Diyarbakir", 40.23, 37.91, False),
-        ("Van", 43.38, 38.50, False),
-    ],
-    "DEU": [
-        ("Berlin", 13.40, 52.52, True),
-        ("Hamburg", 9.99, 53.55, True),
-        ("Hanover", 9.73, 52.37, False),
-        ("Cologne", 6.96, 50.94, True),
-        ("Frankfurt", 8.68, 50.11, True),
-        ("Stuttgart", 9.18, 48.78, False),
-        ("Munich", 11.58, 48.14, True),
-        ("Dresden", 13.74, 51.05, False),
-    ],
-    "FRA": [
-        ("Paris", 2.35, 48.86, True),
-        ("Lille", 3.06, 50.63, False),
-        ("Normandy", -0.37, 49.18, False),
-        ("Brittany", -2.76, 48.11, False),
-        ("Strasbourg", 7.75, 48.57, False),
-        ("Bordeaux", -0.58, 44.84, False),
-        ("Lyon", 4.83, 45.76, True),
-        ("Marseille", 5.37, 43.30, True),
-    ],
-    "GBR": [
-        ("London", -0.12, 51.51, True),
-        ("Bristol", -2.59, 51.45, False),
-        ("Birmingham", -1.90, 52.49, True),
-        ("Manchester", -2.24, 53.48, True),
-        ("Edinburgh", -3.19, 55.95, False),
-        ("Highlands", -4.22, 57.48, False),
-    ],
-    "ITA": [
-        ("Milan", 9.19, 45.46, True),
-        ("Turin", 7.69, 45.07, False),
-        ("Venice", 12.32, 45.44, False),
-        ("Florence", 11.25, 43.77, False),
-        ("Rome", 12.50, 41.90, True),
-        ("Naples", 14.27, 40.85, True),
-        ("Palermo", 13.36, 38.12, False),
-    ],
-    "ESP": [
-        ("Madrid", -3.70, 40.42, True),
-        ("Barcelona", 2.17, 41.39, True),
-        ("Valencia", -0.38, 39.47, False),
-        ("Seville", -5.98, 37.39, False),
-        ("Bilbao", -2.93, 43.26, False),
-        ("Galicia", -8.41, 43.36, False),
-    ],
-    "POL": [
-        ("Warsaw", 21.01, 52.23, True),
-        ("Gdansk", 18.65, 54.35, False),
-        ("Poznan", 16.93, 52.41, False),
-        ("Wroclaw", 17.04, 51.11, False),
-        ("Krakow", 19.94, 50.06, True),
-        ("Lublin", 22.57, 51.25, False),
-    ],
-    "UKR": [
-        ("Kyiv", 30.52, 50.45, True),
-        ("Lviv", 24.03, 49.84, False),
-        ("Kharkiv", 36.23, 49.99, True),
-        ("Dnipro", 35.05, 48.46, False),
-        ("Odesa", 30.72, 46.48, False),
-        ("Crimea", 34.10, 44.95, False),
-    ],
-    "ROU": [
-        ("Bucharest", 26.10, 44.43, True),
-        ("Cluj", 23.62, 46.77, False),
-        ("Iasi", 27.60, 47.16, False),
-        ("Timisoara", 21.23, 45.75, False),
-    ],
-    "GRC": [
-        ("Athens", 23.73, 37.98, True),
-        ("Thessaloniki", 22.94, 40.64, False),
-        ("Peloponnese", 22.37, 37.04, False),
-    ],
-    "SWE": [
-        ("Stockholm", 18.07, 59.33, True),
-        ("Gothenburg", 11.97, 57.71, False),
-        ("Malmo", 13.00, 55.60, False),
-        ("Lapland", 20.23, 67.86, False),
-    ],
-    "NOR": [
-        ("Oslo", 10.75, 59.91, True),
-        ("Bergen", 5.32, 60.39, False),
-        ("Trondheim", 10.39, 63.43, False),
-        ("Tromso", 18.96, 69.65, False),
-    ],
-    "FIN": [
-        ("Helsinki", 24.94, 60.17, True),
-        ("Tampere", 23.76, 61.50, False),
-        ("Oulu", 25.47, 65.01, False),
-    ],
-    "IRN": [
-        ("Tehran", 51.39, 35.69, True),
-        ("Tabriz", 46.29, 38.08, False),
-        ("Mashhad", 59.61, 36.26, False),
-        ("Isfahan", 51.67, 32.65, False),
-        ("Shiraz", 52.53, 29.59, False),
-        ("Ahvaz", 48.67, 31.32, False),
-    ],
-    "SAU": [
-        ("Riyadh", 46.68, 24.71, True),
-        ("Jeddah", 39.19, 21.49, True),
-        ("Dammam", 50.10, 26.42, False),
-        ("Tabuk", 36.57, 28.38, False),
-    ],
-    "IRQ": [
-        ("Baghdad", 44.36, 33.31, True),
-        ("Mosul", 43.13, 36.34, False),
-        ("Basra", 47.78, 30.51, False),
-    ],
-    "EGY": [
-        ("Cairo", 31.24, 30.04, True),
-        ("Alexandria", 29.92, 31.20, True),
-        ("Aswan", 32.90, 24.09, False),
-        ("Sinai", 33.80, 29.50, False),
-    ],
-    "MAR": [
-        ("Rabat", -6.85, 34.02, True),
-        ("Casablanca", -7.59, 33.57, True),
-        ("Marrakesh", -7.98, 31.63, False),
-    ],
-    "DZA": [
-        ("Algiers", 3.06, 36.75, True),
-        ("Oran", -0.63, 35.70, False),
-        ("Constantine", 6.61, 36.37, False),
-        ("Tamanrasset", 5.52, 22.79, False),
-    ],
-    "JPN": [
-        ("Tokyo", 139.69, 35.69, True),
-        ("Osaka", 135.50, 34.69, True),
-        ("Nagoya", 136.91, 35.18, False),
-        ("Sendai", 140.87, 38.27, False),
-        ("Sapporo", 141.35, 43.06, False),
-        ("Fukuoka", 130.40, 33.59, False),
-    ],
-    "KOR": [
-        ("Seoul", 126.98, 37.57, True),
-        ("Busan", 129.08, 35.18, True),
-    ],
-    "PAK": [
-        ("Islamabad", 73.05, 33.68, True),
-        ("Lahore", 74.36, 31.52, True),
-        ("Karachi", 67.01, 24.86, True),
-        ("Quetta", 67.00, 30.18, False),
-    ],
-    "KAZ": [
-        ("Astana", 71.43, 51.16, True),
-        ("Almaty", 76.89, 43.24, True),
-        ("Aktobe", 57.17, 50.28, False),
-        ("Atyrau", 51.92, 47.12, False),
-    ],
-    "MEX": [
-        ("Mexico City", -99.13, 19.43, True),
-        ("Guadalajara", -103.35, 20.66, False),
-        ("Monterrey", -100.32, 25.69, True),
-        ("Yucatan", -89.59, 20.97, False),
-        ("Sonora", -110.96, 29.07, False),
-    ],
-    "ARG": [
-        ("Buenos Aires", -58.38, -34.60, True),
-        ("Cordoba", -64.18, -31.42, False),
-        ("Mendoza", -68.84, -32.89, False),
-        ("Patagonia", -67.50, -45.86, False),
-    ],
-    "NGA": [
-        ("Lagos", 3.38, 6.52, True),
-        ("Abuja", 7.49, 9.08, True),
-        ("Kano", 8.59, 12.00, False),
-    ],
-    "ETH": [
-        ("Addis Ababa", 38.74, 9.03, True),
-        ("Tigray", 39.47, 13.50, False),
-        ("Ogaden", 43.50, 6.80, False),
-    ],
-}
+# Target province area in map units^2 (~2000x1000 map) tuned to yield ~5,000 total provinces worldwide.
+TARGET_PROVINCE_AREA = 115.0
+
+# Major named cities so key strategic locations always keep their real city names
+MAJOR_CITIES = [
+    ("Istanbul", 28.98, 41.01, "TUR"), ("Ankara", 32.86, 39.93, "TUR"),
+    ("Izmir", 27.14, 38.42, "TUR"), ("Antalya", 30.71, 36.89, "TUR"),
+    ("Bursa", 29.06, 40.19, "TUR"), ("Adana", 35.33, 37.00, "TUR"),
+    ("Konya", 32.49, 37.87, "TUR"), ("Trabzon", 39.72, 41.00, "TUR"),
+    ("Erzurum", 41.27, 39.90, "TUR"), ("Diyarbakir", 40.23, 37.91, "TUR"),
+    ("Samsun", 36.33, 41.29, "TUR"), ("Van", 43.38, 38.50, "TUR"),
+    ("Gaziantep", 37.38, 37.06, "TUR"), ("Edirne", 26.56, 41.67, "TUR"),
+    ("Kayseri", 35.48, 38.73, "TUR"), ("Eskisehir", 30.52, 39.77, "TUR"),
+    ("Berlin", 13.40, 52.52, "DEU"), ("Munich", 11.58, 48.14, "DEU"),
+    ("Hamburg", 9.99, 53.55, "DEU"), ("Frankfurt", 8.68, 50.11, "DEU"),
+    ("Cologne", 6.96, 50.94, "DEU"), ("Stuttgart", 9.18, 48.78, "DEU"),
+    ("Paris", 2.35, 48.86, "FRA"), ("Lyon", 4.83, 45.76, "FRA"),
+    ("Marseille", 5.37, 43.30, "FRA"), ("Bordeaux", -0.58, 44.84, "FRA"),
+    ("London", -0.12, 51.51, "GBR"), ("Manchester", -2.24, 53.48, "GBR"),
+    ("Edinburgh", -3.19, 55.95, "GBR"), ("Rome", 12.50, 41.90, "ITA"),
+    ("Milan", 9.19, 45.46, "ITA"), ("Naples", 14.27, 40.85, "ITA"),
+    ("Madrid", -3.70, 40.42, "ESP"), ("Barcelona", 2.17, 41.39, "ESP"),
+    ("Warsaw", 21.01, 52.23, "POL"), ("Krakow", 19.94, 50.06, "POL"),
+    ("Kyiv", 30.52, 50.45, "UKR"), ("Kharkiv", 36.23, 49.99, "UKR"),
+    ("Odesa", 30.72, 46.48, "UKR"), ("Moscow", 37.62, 55.75, "RUS"),
+    ("St. Petersburg", 30.33, 59.93, "RUS"), ("Tokyo", 139.69, 35.69, "JPN"),
+    ("Osaka", 135.50, 34.69, "JPN"), ("Seoul", 126.98, 37.57, "KOR"),
+    ("Beijing", 116.40, 39.90, "CHN"), ("Shanghai", 121.47, 31.23, "CHN"),
+    ("Delhi", 77.21, 28.61, "IND"), ("Mumbai", 72.88, 19.08, "IND"),
+    ("Cairo", 31.24, 30.04, "EGY"), ("Tehran", 51.39, 35.69, "IRN"),
+    ("Riyadh", 46.68, 24.71, "SAU"), ("Baghdad", 44.36, 33.31, "IRQ"),
+    ("New York", -74.00, 40.71, "USA"), ("Washington", -77.03, 38.90, "USA"),
+    ("Chicago", -87.63, 41.88, "USA"), ("Los Angeles", -118.24, 34.05, "USA"),
+    ("Sao Paulo", -46.63, -23.55, "BRA"), ("Buenos Aires", -58.38, -34.60, "ARG"),
+]
 
 
 def project(lon: float, lat: float):
@@ -287,8 +131,20 @@ def polygon_centroid(ring):
     return (round(cx, 1), round(cy, 1))
 
 
+def point_in_poly(pt, poly):
+    x, y = pt
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        j = (i - 1) % n
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi):
+            inside = not inside
+    return inside
+
+
 def clip_polygon_half_plane(poly, a, b):
-    """Clip polygon `poly` to half-plane closer to `a` than `b`."""
     if not poly:
         return []
     mx = (a[0] + b[0]) * 0.5
@@ -325,7 +181,7 @@ def clip_polygon_half_plane(poly, a, b):
     return out
 
 
-def extract_rings(geom, simplify_eps=0.55):
+def extract_rings(geom, simplify_eps=0.45):
     gtype = geom.get("type")
     coords = geom.get("coordinates", [])
     raw_rings = []
@@ -346,43 +202,155 @@ def extract_rings(geom, simplify_eps=0.55):
         if len(dedup) < 4:
             continue
         simp = douglas_peucker(dedup, simplify_eps)
-        if len(simp) >= 4 and polygon_area(simp) >= 3.0:
+        if len(simp) >= 4 and polygon_area(simp) >= 0.45:
             rings.append(simp)
     return rings
 
 
-def classify_terrain(name: str, iso: str, lon: float, lat: float, force_urban: bool = False) -> str:
+def classify_terrain(name: str, lon: float, lat: float, force_urban: bool = False) -> str:
     n_low = name.lower()
-    if force_urban or any(k in n_low for k in [
-        "tokyo", "beijing", "shanghai", "london", "paris", "new york", "moscow",
-        "istanbul", "berlin", "delhi", "seoul", "singapore", "ankara", "izmir",
-        "cairo", "rome", "madrid", "warsaw", "kyiv", "tehran", "riyadh", "baghdad"
-    ]):
+    if force_urban:
         return "urban"
-    if abs(lat) > 62 or any(k in n_low for k in ["siberia", "yakut", "chukot", "yamal", "nunavut", "yukon", "greenland", "iceland", "alaska", "magadan", "murmansk", "kamchatka", "lapland"]):
+    if abs(lat) > 62 or any(k in n_low for k in ["siberia", "yakut", "chukot", "yamal", "nunavut", "yukon", "greenland", "iceland", "alaska", "magadan", "murmansk", "kamchatka"]):
         return "tundra"
-    if (14 <= lat <= 33 and -17 <= lon <= 60) or any(k in n_low for k in ["sahara", "arabia", "saudi", "oman", "yemen", "libya", "algeria", "mauritania", "mali", "niger", "chad", "sudan", "jordan", "xinjiang", "gobi", "nevada", "arizona", "western australia", "sinai", "aswan", "tamanrasset", "riyadh", "tabuk", "basra"]):
+    if (14 <= lat <= 33 and -17 <= lon <= 60) or any(k in n_low for k in ["sahara", "arabia", "saudi", "oman", "yemen", "libya", "algeria", "mauritania", "mali", "niger", "chad", "sudan", "jordan", "xinjiang", "gobi", "nevada", "arizona"]):
         return "desert"
-    if (-12 <= lat <= 12 and (-78 <= lon <= -48 or 9 <= lon <= 32 or 95 <= lon <= 150)) or any(k in n_low for k in ["amazon", "congo", "papua", "kalimantan", "sumatra", "java", "borneo", "vietnam", "myanmar", "cambodia", "laos", "malaysia"]):
+    if (-12 <= lat <= 12 and (-78 <= lon <= -48 or 9 <= lon <= 32 or 95 <= lon <= 150)) or any(k in n_low for k in ["amazon", "congo", "papua", "kalimantan", "sumatra", "java", "borneo", "vietnam", "myanmar"]):
         return "jungle"
-    if any(k in n_low for k in ["tibet", "xizang", "qinghai", "sichuan", "yunnan", "nepal", "bhutan", "switzerland", "austria", "afghanistan", "tajikistan", "kyrgyzstan", "armenia", "georgia", "peru", "bolivia", "chile", "colorado", "montana", "wyoming", "kashmir", "himachal", "uttarakhand", "dagestan", "chechnya", "norway", "erzurum", "van", "trabzon", "tabriz", "highlands", "bergen", "tromso"]):
+    if any(k in n_low for k in ["tibet", "xizang", "qinghai", "sichuan", "nepal", "bhutan", "switzerland", "austria", "afghanistan", "armenia", "georgia", "peru", "bolivia", "chile", "colorado", "montana", "erzurum", "van", "trabzon", "norway"]):
         return "mountains"
-    if any(k in n_low for k in ["poland", "belarus", "ukraine", "hungary", "netherlands", "denmark", "england", "france", "germany", "texas", "kansas", "iowa", "illinois", "pampas", "argentina", "kazakhstan", "konya", "adana", "edirne", "normandy", "brittany", "warsaw", "poznan", "kyiv", "dnipro", "odesa"]):
-        return "plains"
     if abs(lat) > 45:
         return "forest"
-    return "hills" if (abs(lon) % 7 < 2.2) else "plains"
+    return "hills" if (abs(lon) % 7 < 2.1) else "plains"
+
+
+def generate_voronoi_subdivisions(base_name: str, iso: str, country_name: str, rings, city_pts):
+    total_area = sum(polygon_area(r) for r in rings)
+    # Determine number of provinces for this base region
+    # Give Turkey & Europe slightly finer granularity
+    eff_target = TARGET_PROVINCE_AREA * (
+        0.04 if iso == "TUR" else (0.25 if iso in {"DEU", "FRA", "ITA", "GBR", "ESP", "POL", "UKR", "ROU", "GRC"} else 1.0)
+    )
+    target_count = max(1, min(81, int(round(total_area / eff_target))))
+
+    if target_count <= 1:
+        largest = max(rings, key=polygon_area)
+        cx, cy = polygon_centroid(largest)
+        lon = cx / MAP_W * 360.0 - 180.0
+        lat = LAT_MAX - cy / MAP_H * (LAT_MAX - LAT_MIN)
+        is_urb = any(math.hypot(cx - cpt[0], cy - cpt[1]) < 4.5 for _, cpt, _ in city_pts)
+        return [{
+            "name": base_name,
+            "iso": iso,
+            "countryName": country_name,
+            "center": [cx, cy],
+            "area": round(total_area, 1),
+            "terrain": classify_terrain(base_name, lon, lat, force_urban=is_urb),
+            "rings": rings,
+        }]
+
+    # Collect interior seeds: first any major cities inside this polygon, then jittered grid seeds
+    seeds = []
+    for cname, cpt, c_iso in city_pts:
+        if c_iso == iso and any(point_in_poly(cpt, r) for r in rings):
+            seeds.append((cname, cpt, True))
+
+    xs = [pt[0] for r in rings for pt in r]
+    ys = [pt[1] for r in rings for pt in r]
+    minx, maxx = min(xs), max(xs)
+    miny, maxy = min(ys), max(ys)
+
+    step = math.sqrt(max(0.8, total_area / target_count))
+    gx = minx + step * 0.45
+    row = 0
+    while gx < maxx and len(seeds) < target_count + 15:
+        gy = miny + step * (0.35 if row % 2 == 0 else 0.75)
+        while gy < maxy:
+            pt = (round(gx, 1), round(gy, 1))
+            if any(point_in_poly(pt, r) for r in rings):
+                # Avoid placing too close to an existing city seed
+                if all(math.hypot(pt[0] - s[1][0], pt[1] - s[1][1]) > step * 0.45 for s in seeds):
+                    seeds.append((None, pt, False))
+            gy += step
+        gx += step
+        row += 1
+
+    if len(seeds) <= 1:
+        largest = max(rings, key=polygon_area)
+        cx, cy = polygon_centroid(largest)
+        lon = cx / MAP_W * 360.0 - 180.0
+        lat = LAT_MAX - cy / MAP_H * (LAT_MAX - LAT_MIN)
+        return [{
+            "name": base_name,
+            "iso": iso,
+            "countryName": country_name,
+            "center": [cx, cy],
+            "area": round(total_area, 1),
+            "terrain": classify_terrain(base_name, lon, lat),
+            "rings": rings,
+        }]
+
+    sub_provs = []
+    unnamed_idx = 1
+    for i, (sname, spt, is_urb) in enumerate(seeds):
+        cell_rings = []
+        # Only clip against nearby seeds (within 3.5 * step) for speed
+        nearby = [j for j, (_, opt, _) in enumerate(seeds) if j != i and math.hypot(spt[0] - opt[0], spt[1] - opt[1]) < step * 4.5]
+        if not nearby:
+            nearby = [j for j in range(len(seeds)) if j != i]
+
+        for ring in rings:
+            poly = ring[:-1] if ring[0] == ring[-1] else list(ring)
+            for j in nearby:
+                poly = clip_polygon_half_plane(poly, spt, seeds[j][1])
+                if len(poly) < 3:
+                    break
+            if len(poly) >= 3:
+                closed = poly + [poly[0]]
+                if polygon_area(closed) >= 0.35:
+                    cell_rings.append(closed)
+
+        if cell_rings:
+            c_area = sum(polygon_area(r) for r in cell_rings)
+            largest = max(cell_rings, key=polygon_area)
+            cx, cy = polygon_centroid(largest)
+            lon = cx / MAP_W * 360.0 - 180.0
+            lat = LAT_MAX - cy / MAP_H * (LAT_MAX - LAT_MIN)
+            if sname:
+                pname = sname
+            else:
+                pname = f"{base_name} {unnamed_idx}"
+                unnamed_idx += 1
+            sub_provs.append({
+                "name": pname,
+                "iso": iso,
+                "countryName": country_name,
+                "center": [cx, cy],
+                "area": round(c_area, 1),
+                "terrain": classify_terrain(pname, lon, lat, force_urban=is_urb),
+                "rings": cell_rings,
+            })
+
+    return sub_provs if sub_provs else [{
+        "name": base_name,
+        "iso": iso,
+        "countryName": country_name,
+        "center": polygon_centroid(max(rings, key=polygon_area)),
+        "area": round(total_area, 1),
+        "terrain": "plains",
+        "rings": rings,
+    }]
 
 
 def main():
-    with open(os.path.join(CACHE_DIR, "countries_110m.geojson"), encoding="utf-8") as f:
+    with open(os.path.join(CACHE_DIR, "countries_50m.geojson"), encoding="utf-8") as f:
         countries_geo = json.load(f)
     with open(os.path.join(CACHE_DIR, "states_50m.geojson"), encoding="utf-8") as f:
         states_geo = json.load(f)
 
+    city_pts = [(name, project(lon, lat), iso) for (name, lon, lat, iso) in MAJOR_CITIES]
     provinces = []
 
-    # 1. Admin-1 states for the 9 giant nations
     for feat in states_geo["features"]:
         props = feat["properties"]
         admin = props.get("admin", "")
@@ -390,29 +358,11 @@ def main():
             continue
         name = props.get("name") or props.get("name_en") or "Region"
         iso = ADMIN1_ISO_MAP[admin]
-        rings = extract_rings(feat["geometry"])
+        rings = extract_rings(feat["geometry"], simplify_eps=0.45)
         if not rings:
             continue
-        lon = float(props.get("longitude") or 0.0)
-        lat = float(props.get("latitude") or 0.0)
-        if lon == 0.0 and lat == 0.0:
-            cx, cy = polygon_centroid(rings[0])
-            lon = cx / MAP_W * 360.0 - 180.0
-            lat = LAT_MAX - cy / MAP_H * (LAT_MAX - LAT_MIN)
-        total_area = sum(polygon_area(r) for r in rings)
-        largest = max(rings, key=polygon_area)
-        cx, cy = polygon_centroid(largest)
-        provinces.append({
-            "name": name,
-            "iso": iso,
-            "countryName": admin,
-            "center": [cx, cy],
-            "area": round(total_area, 1),
-            "terrain": classify_terrain(name, iso, lon, lat),
-            "rings": rings,
-        })
+        provinces.extend(generate_voronoi_subdivisions(name, iso, admin, rings, city_pts))
 
-    # 2. Admin-0 countries (with Voronoi city subdivision where configured)
     for feat in countries_geo["features"]:
         props = feat["properties"]
         admin = props.get("ADMIN") or props.get("NAME") or "Country"
@@ -421,90 +371,64 @@ def main():
         iso = props.get("ISO_A3") or props.get("ADM0_A3") or "UNK"
         if iso == "-99":
             iso = props.get("ADM0_A3") or "UNK"
-        rings = extract_rings(feat["geometry"], simplify_eps=0.45)
+        rings = extract_rings(feat["geometry"], simplify_eps=0.40)
         if not rings:
             continue
+        base_name = props.get("NAME") or admin
+        provinces.extend(generate_voronoi_subdivisions(base_name, iso, admin, rings, city_pts))
 
-        seeds = COUNTRY_SEEDS.get(iso)
-        if seeds and len(seeds) > 1:
-            proj_seeds = [(s[0], project(s[1], s[2]), s[1], s[2], s[3]) for s in seeds]
-            any_added = False
-            for i, (sname, spt, slon, slat, is_urb) in enumerate(proj_seeds):
-                cell_rings = []
-                for ring in rings:
-                    poly = ring[:-1] if ring[0] == ring[-1] else list(ring)
-                    for j, (_, other_pt, _, _, _) in enumerate(proj_seeds):
-                        if i == j:
-                            continue
-                        poly = clip_polygon_half_plane(poly, spt, other_pt)
-                        if len(poly) < 3:
-                            break
-                    if len(poly) >= 3:
-                        closed = poly + [poly[0]]
-                        if polygon_area(closed) >= 2.0:
-                            cell_rings.append(closed)
-                if cell_rings:
-                    any_added = True
-                    total_area = sum(polygon_area(r) for r in cell_rings)
-                    largest = max(cell_rings, key=polygon_area)
-                    cx, cy = polygon_centroid(largest)
-                    provinces.append({
-                        "name": sname,
-                        "iso": iso,
-                        "countryName": admin,
-                        "center": [cx, cy],
-                        "area": round(total_area, 1),
-                        "terrain": classify_terrain(sname, iso, slon, slat, force_urban=is_urb),
-                        "rings": cell_rings,
-                    })
-            if any_added:
-                continue
-
-        total_area = sum(polygon_area(r) for r in rings)
-        largest = max(rings, key=polygon_area)
-        cx, cy = polygon_centroid(largest)
-        lon = cx / MAP_W * 360.0 - 180.0
-        lat = LAT_MAX - cy / MAP_H * (LAT_MAX - LAT_MIN)
-        provinces.append({
-            "name": props.get("NAME") or admin,
-            "iso": iso,
-            "countryName": admin,
-            "center": [cx, cy],
-            "area": round(total_area, 1),
-            "terrain": classify_terrain(admin, iso, lon, lat),
-            "rings": rings,
-        })
-
+    # Spatial hash grid for fast O(N) neighbor detection
+    CELL = 8.0
+    grid = defaultdict(list)
     bboxes = []
     for idx, p in enumerate(provinces):
         p["id"] = idx
         xs = [pt[0] for r in p["rings"] for pt in r]
         ys = [pt[1] for r in p["rings"] for pt in r]
-        bboxes.append((min(xs), min(ys), max(xs), max(ys)))
+        bb = (min(xs), min(ys), max(xs), max(ys))
+        bboxes.append(bb)
+        gx0 = int(bb[0] // CELL) - 1
+        gx1 = int(bb[2] // CELL) + 1
+        gy0 = int(bb[1] // CELL) - 1
+        gy1 = int(bb[3] // CELL) + 1
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                grid[(gx, gy)].append(idx)
 
     neighbors = defaultdict(set)
     n = len(provinces)
-    PAD = 3.2
-    for i in range(n):
-        ax0, ay0, ax1, ay1 = bboxes[i]
-        pts_i = [pt for r in provinces[i]["rings"] for pt in r]
-        for j in range(i + 1, n):
-            bx0, by0, bx1, by1 = bboxes[j]
-            if ax1 + PAD < bx0 or bx1 + PAD < ax0 or ay1 + PAD < by0 or by1 + PAD < ay0:
-                continue
-            pts_j = [pt for r in provinces[j]["rings"] for pt in r]
-            found = False
-            for px, py in pts_i:
-                for qx, qy in pts_j:
-                    if abs(px - qx) <= PAD and abs(py - qy) <= PAD:
-                        if math.hypot(px - qx, py - qy) <= PAD:
-                            found = True
-                            break
+    PAD = 2.4
+    checked = set()
+    for cell_list in grid.values():
+        m = len(cell_list)
+        if m < 2:
+            continue
+        for a in range(m):
+            i = cell_list[a]
+            ax0, ay0, ax1, ay1 = bboxes[i]
+            pts_i = [pt for r in provinces[i]["rings"] for pt in r]
+            for b in range(a + 1, m):
+                j = cell_list[b]
+                pair = (i, j) if i < j else (j, i)
+                if pair in checked:
+                    continue
+                checked.add(pair)
+                bx0, by0, bx1, by1 = bboxes[j]
+                if ax1 + PAD < bx0 or bx1 + PAD < ax0 or ay1 + PAD < by0 or by1 + PAD < ay0:
+                    continue
+                pts_j = [pt for r in provinces[j]["rings"] for pt in r]
+                found = False
+                for px, py in pts_i:
+                    for qx, qy in pts_j:
+                        if abs(px - qx) <= PAD and abs(py - qy) <= PAD:
+                            if math.hypot(px - qx, py - qy) <= PAD:
+                                found = True
+                                break
+                    if found:
+                        break
                 if found:
-                    break
-            if found:
-                neighbors[i].add(j)
-                neighbors[j].add(i)
+                    neighbors[i].add(j)
+                    neighbors[j].add(i)
 
     def find_by_name_or_iso(query):
         q = query.lower()
@@ -517,19 +441,15 @@ def main():
         return None
 
     sea_pairs = [
-        ("London", "Paris"), ("London", "Normandy"), ("Birmingham", "IRL"),
-        ("Highlands", "Bergen"), ("Seville", "Rabat"), ("Palermo", "TUN"),
-        ("Athens", "Izmir"), ("Istanbul", "Bursa"), ("DNK", "Malmo"),
-        ("Stockholm", "Helsinki"), ("EST", "Helsinki"), ("Busan", "Fukuoka"),
-        ("Fukuoka", "TWN"), ("TWN", "Fujian"), ("PHL", "TWN"),
-        ("PHL", "Sabah"), ("IDN", "MYS"), ("SGP", "MYS"),
-        ("Sumatra", "MYS"), ("Java", "Sumatra"), ("Kalimantan", "Sulawesi"),
-        ("Sulawesi", "Papua"), ("Papua", "Queensland"), ("AUS", "NZL"),
-        ("Tasmania", "Victoria"), ("CUB", "Florida"), ("CUB", "Yucatan"),
-        ("CUB", "HTI"), ("DOM", "PRI"), ("LKA", "Tamil Nadu"),
-        ("MDG", "MOZ"), ("ISL", "Highlands"), ("ISL", "GRL"),
-        ("GRL", "Nunavut"), ("Alaska", "Chukotka"), ("Sakhalin", "Sapporo"),
-        ("Hainan", "Guangdong"),
+        ("London", "Paris"), ("Edinburgh", "IRL"), ("GBR", "NOR"),
+        ("ESP", "MAR"), ("ITA", "TUN"), ("GRC", "TUR"), ("Istanbul", "Izmir"),
+        ("DNK", "SWE"), ("SWE", "FIN"), ("EST", "FIN"),
+        ("JPN", "KOR"), ("JPN", "TWN"), ("TWN", "CHN"),
+        ("PHL", "TWN"), ("PHL", "MYS"), ("IDN", "MYS"), ("SGP", "MYS"),
+        ("AUS", "NZL"), ("CUB", "USA"), ("CUB", "MEX"), ("CUB", "HTI"),
+        ("DOM", "PRI"), ("LKA", "IND"), ("MDG", "MOZ"),
+        ("ISL", "GBR"), ("ISL", "GRL"), ("GRL", "CAN"),
+        ("USA", "RUS"),
     ]
     sea_neighbors = defaultdict(set)
     for a, b in sea_pairs:
@@ -541,6 +461,7 @@ def main():
             sea_neighbors[ia].add(ib)
             sea_neighbors[ib].add(ia)
 
+    # Connect any isolated islands to nearest neighbor
     for i in range(n):
         if not neighbors[i]:
             cx, cy = provinces[i]["center"]
@@ -585,8 +506,8 @@ def main():
         }, f, separators=(",", ":"))
 
     size_kb = os.path.getsize(OUT_PATH) / 1024.0
-    isolated = sum(1 for p in out_provinces if not p["neighbors"])
-    print(f"Generated {len(out_provinces)} provinces -> {OUT_PATH} ({size_kb:.1f} KB), isolated={isolated}")
+    tur_count = sum(1 for p in out_provinces if p["iso"] == "TUR")
+    print(f"Generated {len(out_provinces)} provinces (Turkey={tur_count}) -> {OUT_PATH} ({size_kb:.1f} KB)")
 
 
 if __name__ == "__main__":

@@ -90,11 +90,9 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
 
   void _handleMapTap(TapUpDetails details) {
     final scenePt = _transformCtrl.toScene(details.localPosition);
-    for (final p in _previewEngine.provinces) {
-      if (p.containsPoint(scenePt)) {
-        _selectCountry(p.ownerId);
-        break;
-      }
+    final hitId = _previewEngine.hitTestProvince(scenePt);
+    if (hitId != null) {
+      _selectCountry(_previewEngine.provinces[hitId].ownerId);
     }
   }
 
@@ -177,13 +175,15 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
 
               // Top-left masthead + Era segmented control
               Positioned(
-                left: 16,
+                left: 14,
                 top: 14,
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: _surface,
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: _border),
+                    boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 12)],
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -238,15 +238,19 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
 
               // Right AoH2-style Nation Selection Drawer
               Positioned(
-                top: 0,
-                bottom: 0,
-                right: 0,
+                top: 12,
+                bottom: 12,
+                right: 12,
                 width: 288,
-                child: Container(
-                  decoration: const BoxDecoration(
-                    color: _surface,
-                    border: Border(left: BorderSide(color: _border)),
-                  ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: _surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: _border),
+                      boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14)],
+                    ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -265,15 +269,15 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(vertical: 8),
                             border: OutlineInputBorder(
-                              borderRadius: BorderRadius.zero,
+                              borderRadius: BorderRadius.circular(10),
                               borderSide: const BorderSide(color: _border),
                             ),
                             enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.zero,
+                              borderRadius: BorderRadius.circular(10),
                               borderSide: const BorderSide(color: _border),
                             ),
                             focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.zero,
+                              borderRadius: BorderRadius.circular(10),
                               borderSide: const BorderSide(color: _gold),
                             ),
                           ),
@@ -382,7 +386,7 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _gold,
                                   foregroundColor: const Color(0xFF0A0E14),
-                                  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                   padding: const EdgeInsets.symmetric(vertical: 11),
                                 ),
                                 child: const Text(
@@ -396,6 +400,7 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
                       ),
                     ],
                   ),
+                ),
                 ),
               ),
             ],

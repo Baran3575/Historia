@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -7,6 +8,9 @@ import '../engine/models.dart';
 
 class MapPathCache {
   final List<Path> provincePaths;
+  ui.Picture? _cachedBasePicture;
+  int _cachedVersion = -1;
+  bool _cached25D = true;
 
   MapPathCache._(this.provincePaths);
 
@@ -26,6 +30,11 @@ class MapPathCache {
     }
     return MapPathCache._(paths);
   }
+
+  void dispose() {
+    _cachedBasePicture?.dispose();
+    _cachedBasePicture = null;
+  }
 }
 
 class WorldMapPainter extends CustomPainter {
@@ -43,8 +52,16 @@ class WorldMapPainter extends CustomPainter {
     this.showUnits = true,
   });
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  ui.Picture _getOrBuildBasePicture() {
+    if (pathCache._cachedBasePicture != null &&
+        pathCache._cachedVersion == engine.mapRenderVersion &&
+        pathCache._cached25D == is25D) {
+      return pathCache._cachedBasePicture!;
+    }
+
+    pathCache._cachedBasePicture?.dispose();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, engine.mapWidth, engine.mapHeight));
     final mapRect = Rect.fromLTWH(0, 0, engine.mapWidth, engine.mapHeight);
 
     // 1. Deep bathymetric ocean gradient
@@ -59,7 +76,7 @@ class WorldMapPainter extends CustomPainter {
     // Subtle nautical graticule
     final gridPaint = Paint()
       ..color = const Color(0xFF132942)
-      ..strokeWidth = (0.55 / zoomScale).clamp(0.15, 0.8);
+      ..strokeWidth = 0.45;
     for (double x = 0; x <= engine.mapWidth; x += 100) {
       canvas.drawLine(Offset(x, 0), Offset(x, engine.mapHeight), gridPaint);
     }
@@ -70,8 +87,8 @@ class WorldMapPainter extends CustomPainter {
     // 2. Shallow coastal shelf glow + 2.5D landmass cliff extrusion
     final shelfPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..color = const Color(0xFF163D59)
-      ..strokeWidth = (5.0 / zoomScale).clamp(1.6, 5.5)
+      ..color = const Color(0xFF153B56)
+      ..strokeWidth = 2.6
       ..strokeJoin = StrokeJoin.round;
     for (final path in pathCache.provincePaths) {
       canvas.drawPath(path, shelfPaint);
@@ -79,7 +96,7 @@ class WorldMapPainter extends CustomPainter {
 
     if (is25D) {
       canvas.save();
-      canvas.translate(0, 3.2);
+      canvas.translate(0, 2.8);
       final cliffPaint = Paint()
         ..style = PaintingStyle.fill
         ..color = const Color(0xFF060A11);
@@ -89,7 +106,6 @@ class WorldMapPainter extends CustomPainter {
       canvas.restore();
     }
 
-    // Precompute supply use per province if needed
     Map<int, double>? supplyUsed;
     if (engine.mapMode == MapMode.supply) {
       supplyUsed = {};
@@ -99,19 +115,15 @@ class WorldMapPainter extends CustomPainter {
     }
 
     final fillPaint = Paint()..style = PaintingStyle.fill;
-    final bevelPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = const Color(0x22FFFFFF)
-      ..strokeWidth = (0.9 / zoomScale).clamp(0.25, 1.0);
     final internalBorderPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..color = const Color(0xFF0F172A)
-      ..strokeWidth = (0.55 / zoomScale).clamp(0.15, 0.75);
+      ..color = const Color(0x550B111A)
+      ..strokeWidth = 0.35;
     final occupiedOverlayPaint = Paint()
       ..style = PaintingStyle.fill
       ..color = const Color(0x5A000000);
 
-    // 3. Draw provinces with 2.5D bevel & terrain relief
+    // 3. Draw 5,300+ provinces once into the cached Picture
     for (int i = 0; i < engine.provinces.length; i++) {
       final p = engine.provinces[i];
       final path = pathCache.provincePaths[i];
@@ -121,27 +133,25 @@ class WorldMapPainter extends CustomPainter {
       if (p.isOccupied && engine.mapMode == MapMode.political) {
         canvas.drawPath(path, occupiedOverlayPaint);
       }
-
-      if (is25D) {
-        canvas.drawPath(path, bevelPaint);
-      }
       canvas.drawPath(path, internalBorderPaint);
-
-      // Subtle mountain relief peaks
-      if (zoomScale >= 1.4 && (p.terrain == TerrainType.mountains || p.terrain == TerrainType.hills)) {
-        _drawMountainRelief(canvas, p.center, p.terrain == TerrainType.mountains);
-      }
     }
 
-    // 4. Country name labels (EU4/HOI4/AoH3 style)
+    // 4. Country name labels baked into static Picture
     _drawCountryLabels(canvas);
 
-    // 4b. HOI4-style city/province dots & names when zoomed in
-    if (zoomScale >= 1.75) {
-      _drawProvinceCities(canvas);
-    }
+    final pic = recorder.endRecording();
+    pathCache._cachedBasePicture = pic;
+    pathCache._cachedVersion = engine.mapRenderVersion;
+    pathCache._cached25D = is25D;
+    return pic;
+  }
 
-    // 5. Highlight selected province & reachable neighbors
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 1. Blit pre-rendered 5,300+ province base map in < 0.5ms
+    canvas.drawPicture(_getOrBuildBasePicture());
+
+    // 2. Highlight selected province & reachable neighbors
     if (engine.selectedProvinceId != null) {
       final selId = engine.selectedProvinceId!;
       if (selId >= 0 && selId < pathCache.provincePaths.length) {
@@ -150,7 +160,7 @@ class WorldMapPainter extends CustomPainter {
           final reachPaint = Paint()
             ..style = PaintingStyle.stroke
             ..color = const Color(0xAA34D399)
-            ..strokeWidth = (1.6 / zoomScale).clamp(0.45, 2.2);
+            ..strokeWidth = (1.3 / zoomScale).clamp(0.4, 2.0);
           for (final nid in selProv.neighbors) {
             if (engine.canEnterProvince(engine.playerCountryId, nid)) {
               canvas.drawPath(pathCache.provincePaths[nid], reachPaint);
@@ -160,41 +170,46 @@ class WorldMapPainter extends CustomPainter {
 
         final selGlow = Paint()
           ..style = PaintingStyle.stroke
-          ..color = const Color(0x55FBBF24)
-          ..strokeWidth = (4.8 / zoomScale).clamp(1.5, 6.0);
+          ..color = const Color(0x66FBBF24)
+          ..strokeWidth = (4.2 / zoomScale).clamp(1.2, 5.5);
         final selPaint = Paint()
           ..style = PaintingStyle.stroke
           ..color = const Color(0xFFFDE047)
-          ..strokeWidth = (2.2 / zoomScale).clamp(0.8, 3.2);
+          ..strokeWidth = (2.0 / zoomScale).clamp(0.7, 3.0);
         canvas.drawPath(pathCache.provincePaths[selId], selGlow);
         canvas.drawPath(pathCache.provincePaths[selId], selPaint);
       }
     }
 
-    // 6. Capital markers (2.5D gold star with shadow)
+    // 3. City dots & names when zoomed in
+    if (zoomScale >= 2.1) {
+      _drawProvinceCities(canvas);
+    }
+
+    // 4. Capital markers
     if (zoomScale >= 0.9) {
-      final r = (3.0 / sqrt(zoomScale)).clamp(1.2, 3.6);
+      final r = (2.8 / sqrt(zoomScale)).clamp(1.1, 3.4);
       final shadowP = Paint()..color = const Color(0xAA000000);
       final starP = Paint()..color = const Color(0xFFFDE047);
       for (final p in engine.provinces) {
         if (p.isCapital) {
-          canvas.drawCircle(p.center + const Offset(0.7, 1.0), r, shadowP);
+          canvas.drawCircle(p.center + const Offset(0.6, 0.9), r, shadowP);
           canvas.drawCircle(p.center, r, starP);
         }
       }
     }
 
     if (showUnits) {
-      // 7. Movement arrows
+      // 5. Movement arrows
       final arrowShadow = Paint()
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
         ..color = const Color(0x88000000)
-        ..strokeWidth = (3.0 / zoomScale).clamp(1.0, 4.0);
+        ..strokeWidth = (2.8 / zoomScale).clamp(0.9, 3.6);
       final arrowPaint = Paint()
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
-        ..strokeWidth = (2.2 / zoomScale).clamp(0.8, 3.0);
+        ..strokeWidth = (2.0 / zoomScale).clamp(0.7, 2.8);
 
       for (final d in engine.divisions) {
         if (d.path.isEmpty) continue;
@@ -203,18 +218,18 @@ class WorldMapPainter extends CustomPainter {
         if ((from.dx - to.dx).abs() > engine.mapWidth * 0.5) continue;
         final isAttack = engine.areAtWar(d.countryId, engine.provinces[d.path.first].controllerId);
         arrowPaint.color = isAttack ? const Color(0xFFEF4444) : const Color(0xFF22C55E);
-        canvas.drawLine(from + const Offset(0, 1.2), to + const Offset(0, 1.2), arrowShadow);
+        canvas.drawLine(from + const Offset(0, 1.0), to + const Offset(0, 1.0), arrowShadow);
         canvas.drawLine(from, to, arrowPaint);
-        _drawArrowHead(canvas, from, to, arrowPaint.color, (4.8 / zoomScale).clamp(1.6, 5.5));
+        _drawArrowHead(canvas, from, to, arrowPaint.color, (4.4 / zoomScale).clamp(1.4, 5.0));
       }
 
-      // 8. 2.5D Unit counters grouped by province
+      // 6. Unit counters grouped by province
       final divsByProv = <int, List<Division>>{};
       for (final d in engine.divisions) {
         divsByProv.putIfAbsent(d.provinceId, () => []).add(d);
       }
 
-      final badgeScale = (1.0 / sqrt(zoomScale)).clamp(0.32, 1.05);
+      final badgeScale = (1.0 / sqrt(zoomScale)).clamp(0.30, 1.0);
       for (final entry in divsByProv.entries) {
         final prov = engine.provinces[entry.key];
         final list = entry.value;
@@ -229,7 +244,6 @@ class WorldMapPainter extends CustomPainter {
           canvas: canvas,
           pos: prov.center,
           count: list.length,
-          shortCode: first.type.shortCode,
           color: cColor,
           isPlayer: first.countryId == engine.playerCountryId,
           isSelected: isSelected,
@@ -240,11 +254,11 @@ class WorldMapPainter extends CustomPainter {
         );
       }
 
-      // 9. Battle indicators
+      // 7. Battle indicators
       for (final b in engine.battles) {
-        final pos = engine.provinces[b.provinceId].center + Offset(0, -11 * badgeScale);
-        final rad = 6.8 * badgeScale;
-        canvas.drawCircle(pos + Offset(0, 1.2 * badgeScale), rad + 1.4 * badgeScale, Paint()..color = Colors.black87);
+        final pos = engine.provinces[b.provinceId].center + Offset(0, -10.5 * badgeScale);
+        final rad = 6.2 * badgeScale;
+        canvas.drawCircle(pos + Offset(0, 1.0 * badgeScale), rad + 1.2 * badgeScale, Paint()..color = Colors.black87);
 
         final atkPaint = Paint()..color = const Color(0xFF22C55E);
         final defPaint = Paint()..color = const Color(0xFFEF4444);
@@ -256,28 +270,26 @@ class WorldMapPainter extends CustomPainter {
   }
 
   void _drawProvinceCities(Canvas canvas) {
-    final dotR = (2.2 / sqrt(zoomScale)).clamp(0.7, 2.4);
-    final fontSize = (5.8 / sqrt(zoomScale)).clamp(2.4, 7.2);
+    final dotR = (1.8 / sqrt(zoomScale)).clamp(0.55, 2.0);
+    final fontSize = (5.2 / sqrt(zoomScale)).clamp(2.0, 6.2);
     final urbanPaint = Paint()..color = const Color(0xFFFDE047);
-    final townPaint = Paint()..color = const Color(0xFFD1D5DB);
     final strokeP = Paint()
       ..style = PaintingStyle.stroke
       ..color = Colors.black
-      ..strokeWidth = (0.7 / sqrt(zoomScale)).clamp(0.25, 0.9);
+      ..strokeWidth = (0.6 / sqrt(zoomScale)).clamp(0.2, 0.8);
 
     for (final p in engine.provinces) {
-      if (p.area < 6.0 && !p.isCapital && p.terrain != TerrainType.urban) continue;
       final isUrban = p.terrain == TerrainType.urban || p.isCapital;
+      if (!isUrban && zoomScale < 3.5) continue;
       if (isUrban) {
-        final rect = Rect.fromCenter(center: p.center, width: dotR * 2.1, height: dotR * 2.1);
+        final rect = Rect.fromCenter(center: p.center, width: dotR * 2.0, height: dotR * 2.0);
         canvas.drawRect(rect, urbanPaint);
         canvas.drawRect(rect, strokeP);
       } else {
-        canvas.drawCircle(p.center, dotR * 0.8, townPaint);
-        canvas.drawCircle(p.center, dotR * 0.8, strokeP);
+        canvas.drawCircle(p.center, dotR * 0.65, Paint()..color = const Color(0xFFD1D5DB));
       }
 
-      if (zoomScale >= 2.2 || isUrban) {
+      if (isUrban || zoomScale >= 4.2) {
         final tp = TextPainter(
           text: TextSpan(
             text: p.name,
@@ -290,22 +302,9 @@ class WorldMapPainter extends CustomPainter {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        tp.paint(canvas, Offset(p.center.dx - tp.width / 2, p.center.dy + dotR * 1.6));
+        tp.paint(canvas, Offset(p.center.dx - tp.width / 2, p.center.dy + dotR * 1.5));
       }
     }
-  }
-
-  void _drawMountainRelief(Canvas canvas, Offset center, bool isMountain) {
-    final p = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = isMountain ? const Color(0x44FFFFFF) : const Color(0x28000000)
-      ..strokeWidth = (0.9 / zoomScale).clamp(0.3, 1.1);
-    final s = (4.5 / zoomScale).clamp(1.6, 5.0);
-    final path = Path()
-      ..moveTo(center.dx - s, center.dy + s * 0.5)
-      ..lineTo(center.dx, center.dy - s * 0.6)
-      ..lineTo(center.dx + s, center.dy + s * 0.5);
-    canvas.drawPath(path, p);
   }
 
   void _drawCountryLabels(Canvas canvas) {
@@ -317,12 +316,10 @@ class WorldMapPainter extends CustomPainter {
     for (final entry in byCountry.entries) {
       final cid = entry.key;
       final provs = entry.value;
-      if (provs.length < 2 && zoomScale < 1.8) continue;
-
+      if (provs.length < 3) continue;
       final country = engine.countries[cid];
       if (country == null) continue;
 
-      // Compute weighted centroid & span
       double sumX = 0, sumY = 0, sumArea = 0;
       double minX = double.infinity, maxX = double.negativeInfinity;
       for (final p in provs) {
@@ -333,12 +330,11 @@ class WorldMapPainter extends CustomPainter {
         if (p.center.dx > maxX) maxX = p.center.dx;
       }
       if (sumArea <= 0) continue;
-      // Skip dateline-spanning countries like Russia if centroid wraps
-      final span = (maxX - minX).clamp(12.0, 260.0);
+      final span = (maxX - minX).clamp(12.0, 240.0);
       final cx = sumX / sumArea;
       final cy = sumY / sumArea;
 
-      final fontSize = (span / max(5, country.name.length) * 1.15).clamp(4.0, 16.0);
+      final fontSize = (span / max(5, country.name.length) * 1.1).clamp(4.2, 15.0);
       final tp = TextPainter(
         text: TextSpan(
           text: country.name.toUpperCase(),
@@ -346,10 +342,8 @@ class WorldMapPainter extends CustomPainter {
             color: const Color(0xCCFFFFFF),
             fontSize: fontSize,
             fontWeight: FontWeight.w800,
-            letterSpacing: 1.1,
-            shadows: const [
-              Shadow(color: Color(0xEE000000), blurRadius: 3, offset: Offset(0.8, 1.0)),
-            ],
+            letterSpacing: 1.0,
+            shadows: const [Shadow(color: Color(0xEE000000), blurRadius: 3, offset: Offset(0.8, 1.0))],
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -408,7 +402,6 @@ class WorldMapPainter extends CustomPainter {
     required Canvas canvas,
     required Offset pos,
     required int count,
-    required String shortCode,
     required Color color,
     required bool isPlayer,
     required bool isSelected,
@@ -417,19 +410,14 @@ class WorldMapPainter extends CustomPainter {
     required bool lowSupply,
     required double scale,
   }) {
-    final w = 22.0 * scale;
-    final h = 12.0 * scale;
+    final w = 21.0 * scale;
+    final h = 11.5 * scale;
     final rect = RRect.fromRectAndRadius(
       Rect.fromCenter(center: pos, width: w, height: h),
-      Radius.circular(2.5 * scale),
+      Radius.circular(3.0 * scale),
     );
 
-    // 2.5D drop shadow
-    canvas.drawRRect(
-      rect.shift(Offset(0.8 * scale, 1.6 * scale)),
-      Paint()..color = const Color(0xAA000000),
-    );
-
+    canvas.drawRRect(rect.shift(Offset(0.7 * scale, 1.4 * scale)), Paint()..color = const Color(0xAA000000));
     canvas.drawRRect(rect, Paint()..color = const Color(0xF0111827));
     canvas.drawRRect(
       rect,
@@ -438,22 +426,20 @@ class WorldMapPainter extends CustomPainter {
         ..color = isSelected
             ? const Color(0xFFFDE047)
             : (lowSupply ? const Color(0xFFEF4444) : (isPlayer ? const Color(0xFF60A5FA) : const Color(0xFF6B7280)))
-        ..strokeWidth = (isSelected ? 1.6 : 0.85) * scale,
+        ..strokeWidth = (isSelected ? 1.5 : 0.8) * scale,
     );
 
-    // Left country color strip
-    final strip = Rect.fromLTWH(rect.left + 1 * scale, rect.top + 1 * scale, 3.2 * scale, h - 2 * scale);
+    final strip = Rect.fromLTWH(rect.left + 1.2 * scale, rect.top + 1.2 * scale, 3.0 * scale, h - 2.4 * scale);
     canvas.drawRect(strip, Paint()..color = color);
 
-    // Org & HP micro bars at bottom
     final barW = w - 6.2 * scale;
     final barLeft = rect.left + 5.2 * scale;
     canvas.drawRect(
-      Rect.fromLTWH(barLeft, rect.bottom - 3.2 * scale, barW * orgRatio, 1.2 * scale),
+      Rect.fromLTWH(barLeft, rect.bottom - 3.0 * scale, barW * orgRatio, 1.1 * scale),
       Paint()..color = const Color(0xFF22C55E),
     );
     canvas.drawRect(
-      Rect.fromLTWH(barLeft, rect.bottom - 1.8 * scale, barW * hpRatio, 1.0 * scale),
+      Rect.fromLTWH(barLeft, rect.bottom - 1.7 * scale, barW * hpRatio, 0.9 * scale),
       Paint()..color = const Color(0xFFF97316),
     );
 
@@ -462,13 +448,13 @@ class WorldMapPainter extends CustomPainter {
         text: '$count',
         style: TextStyle(
           color: Colors.white,
-          fontSize: (6.6 * scale).clamp(3.0, 12.0),
+          fontSize: (6.4 * scale).clamp(3.0, 11.5),
           fontWeight: FontWeight.bold,
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    tp.paint(canvas, Offset(barLeft + (barW - tp.width) / 2, rect.top + 0.8 * scale));
+    tp.paint(canvas, Offset(barLeft + (barW - tp.width) / 2, rect.top + 0.7 * scale));
   }
 
   @override

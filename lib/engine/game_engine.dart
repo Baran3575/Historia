@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 
@@ -31,6 +32,11 @@ class GameEngine extends ChangeNotifier {
   int? selectedProvinceId;
   Set<String> selectedDivisionIds = {};
   MapMode mapMode = MapMode.political;
+  int mapRenderVersion = 0;
+
+  // Spatial hash grid for O(1) province hit-testing across 5,000+ provinces
+  static const double _gridCell = 14.0;
+  final Map<int, List<int>> _spatialGrid = {};
 
   int _uidCounter = 1;
   final Random _rng = Random(42);
@@ -76,8 +82,39 @@ class GameEngine extends ChangeNotifier {
     selectedProvinceId = playerCountry?.capitalProvinceId;
     selectedDivisionIds.clear();
     speed = 0;
+    _buildSpatialGrid();
+    mapRenderVersion++;
     _recomputeEconomySnapshot();
     notifyListeners();
+  }
+
+  void _buildSpatialGrid() {
+    _spatialGrid.clear();
+    for (final p in provinces) {
+      final gx0 = (p.bounds.left / _gridCell).floor();
+      final gx1 = (p.bounds.right / _gridCell).floor();
+      final gy0 = (p.bounds.top / _gridCell).floor();
+      final gy1 = (p.bounds.bottom / _gridCell).floor();
+      for (int gx = gx0; gx <= gx1; gx++) {
+        for (int gy = gy0; gy <= gy1; gy++) {
+          final key = (gx << 16) ^ gy;
+          _spatialGrid.putIfAbsent(key, () => []).add(p.id);
+        }
+      }
+    }
+  }
+
+  int? hitTestProvince(Offset scenePt) {
+    final gx = (scenePt.dx / _gridCell).floor();
+    final gy = (scenePt.dy / _gridCell).floor();
+    final candidates = _spatialGrid[(gx << 16) ^ gy];
+    if (candidates == null) return null;
+    for (final pid in candidates) {
+      if (provinces[pid].containsPoint(scenePt)) {
+        return pid;
+      }
+    }
+    return null;
   }
 
   String get formattedDate {
@@ -114,6 +151,7 @@ class GameEngine extends ChangeNotifier {
 
   void setMapMode(MapMode mode) {
     mapMode = mode;
+    mapRenderVersion++;
     notifyListeners();
   }
 
@@ -185,9 +223,7 @@ class GameEngine extends ChangeNotifier {
     _tickMovement();
     _tickBattles();
 
-    if (dayCount % 6 == 0) {
-      _tickAI();
-    }
+    _tickAI();
     if (dayCount % 45 == 0 && pendingEvent == null) {
       _triggerRandomPlayerEvent();
     }
@@ -428,6 +464,7 @@ class GameEngine extends ChangeNotifier {
   void _occupyProvince(Province prov, String conquerorId) {
     final prevController = prov.controllerId;
     prov.controllerId = conquerorId;
+    mapRenderVersion++;
     final rel = getRelation(conquerorId, prevController);
     rel.addWarscoreFor(conquerorId, prov.victoryPoints.clamp(1, 15));
     // Also add warscore against owner if different
@@ -571,8 +608,11 @@ class GameEngine extends ChangeNotifier {
   }
 
   void _tickAI() {
+    int idx = 0;
     for (final c in countries.values) {
+      idx++;
       if (c.isPlayer) continue;
+      if (idx % 10 != dayCount % 10) continue;
       final ctrl = controlledProvinces(c.id);
       if (ctrl.isEmpty) continue;
 
@@ -755,6 +795,7 @@ class GameEngine extends ChangeNotifier {
     if (annexedProvinceIds.isNotEmpty) {
       worldTension = (worldTension + annexedProvinceIds.length * 1.5).clamp(0.0, 100.0);
     }
+    mapRenderVersion++;
 
     // Return any remaining non-annexed occupied provinces
     for (final prov in provinces) {

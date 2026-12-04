@@ -15,7 +15,7 @@ void main() {
     for (final s in ScenarioId.values) {
       final engine = GameEngine();
       engine.loadFromJsonString(mapJson, s, 'TUR');
-      expect(engine.provinces.length, greaterThan(400));
+      expect(engine.provinces.length, greaterThan(5000));
       expect(engine.countries.isNotEmpty, isTrue);
       expect(engine.divisions.isNotEmpty, isTrue);
       expect(engine.playerCountry, isNotNull);

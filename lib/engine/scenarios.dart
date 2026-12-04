@@ -175,8 +175,8 @@ class ScenarioBuilder {
       );
       countries[cid] = country;
 
-      // Spawn starting divisions scaled by country size
-      final numDivs = (owned.length / 3).ceil().clamp(1, 14);
+      // Spawn starting divisions scaled by country size (balanced for 5,000+ province map)
+      final numDivs = (owned.length / 18).ceil().clamp(1, 18);
       for (int i = 0; i < numDivs; i++) {
         final prov = owned[i % owned.length];
         UnitType uType = UnitType.infantry;
