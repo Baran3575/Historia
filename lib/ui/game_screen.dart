@@ -15,8 +15,9 @@ class GameScreen extends StatefulWidget {
 class _GameScreenState extends State<GameScreen> {
   late final MapPathCache _pathCache;
   final TransformationController _transformCtrl = TransformationController();
-  double _currentScale = 1.8;
+  double _currentScale = 2.0;
   bool _centeredOnce = false;
+  bool _is25D = true;
 
   @override
   void initState() {
@@ -37,6 +38,17 @@ class _GameScreenState extends State<GameScreen> {
     super.dispose();
   }
 
+  Matrix4 _perspectiveMatrix(Size viewport) {
+    if (!_is25D) return Matrix4.identity();
+    final cx = viewport.width / 2;
+    final cy = viewport.height / 2;
+    return Matrix4.identity()
+      ..translate(cx, cy)
+      ..setEntry(3, 2, 0.00045)
+      ..rotateX(-0.26)
+      ..translate(-cx, -cy);
+  }
+
   void _centerOnProvince(int provinceId, Size viewport) {
     if (provinceId < 0 || provinceId >= widget.engine.provinces.length) return;
     final c = widget.engine.provinces[provinceId].center;
@@ -49,8 +61,15 @@ class _GameScreenState extends State<GameScreen> {
     _currentScale = scale;
   }
 
-  void _handleMapTap(TapUpDetails details) {
-    final scenePt = _transformCtrl.toScene(details.localPosition);
+  void _handleMapTap(TapUpDetails details, Size viewport) {
+    Offset localPt = details.localPosition;
+    if (_is25D) {
+      final inv = Matrix4.tryInvert(_perspectiveMatrix(viewport));
+      if (inv != null) {
+        localPt = MatrixUtils.transformPoint(inv, localPt);
+      }
+    }
+    final scenePt = _transformCtrl.toScene(localPt);
     int? hitId;
     for (final p in widget.engine.provinces) {
       if (p.containsPoint(scenePt)) {
@@ -72,74 +91,104 @@ class _GameScreenState extends State<GameScreen> {
         }
 
         return Scaffold(
-          backgroundColor: const Color(0xFF0C1928),
+          backgroundColor: const Color(0xFF071320),
           body: SafeArea(
             child: Column(
               children: [
-                _buildTopBar(player),
+                _buildLandscapeTopBar(player),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
+                      final viewport = constraints.biggest;
                       if (!_centeredOnce && player.capitalProvinceId != null) {
                         _centeredOnce = true;
                         WidgetsBinding.instance.addPostFrameCallback((_) {
-                          _centerOnProvince(player.capitalProvinceId!, constraints.biggest);
+                          _centerOnProvince(player.capitalProvinceId!, viewport);
                         });
                       }
-                      return Stack(
-                        children: [
-                          GestureDetector(
-                            onTapUp: _handleMapTap,
-                            child: InteractiveViewer(
-                              transformationController: _transformCtrl,
-                              constrained: false,
-                              boundaryMargin: const EdgeInsets.all(300),
-                              minScale: 0.45,
-                              maxScale: 16.0,
-                              child: SizedBox(
-                                width: widget.engine.mapWidth,
-                                height: widget.engine.mapHeight,
-                                child: CustomPaint(
-                                  painter: WorldMapPainter(
-                                    engine: widget.engine,
-                                    pathCache: _pathCache,
-                                    zoomScale: _currentScale,
-                                  ),
-                                ),
+
+                      final mapWidget = GestureDetector(
+                        onTapUp: (d) => _handleMapTap(d, viewport),
+                        child: InteractiveViewer(
+                          transformationController: _transformCtrl,
+                          constrained: false,
+                          boundaryMargin: const EdgeInsets.all(350),
+                          minScale: 0.45,
+                          maxScale: 16.0,
+                          child: SizedBox(
+                            width: widget.engine.mapWidth,
+                            height: widget.engine.mapHeight,
+                            child: CustomPaint(
+                              painter: WorldMapPainter(
+                                engine: widget.engine,
+                                pathCache: _pathCache,
+                                zoomScale: _currentScale,
+                                is25D: _is25D,
                               ),
                             ),
                           ),
+                        ),
+                      );
 
-                          // Selected division banner
+                      return Stack(
+                        children: [
+                          Positioned.fill(
+                            child: _is25D
+                                ? Transform(
+                                    transform: _perspectiveMatrix(viewport),
+                                    child: mapWidget,
+                                  )
+                                : mapWidget,
+                          ),
+
+                          // Left Vertical Grand Strategy Dock
+                          Positioned(
+                            left: 8,
+                            top: 8,
+                            child: _buildLeftDock(player),
+                          ),
+
+                          // Right Map Modes & Camera Controls
+                          Positioned(
+                            right: 8,
+                            top: 8,
+                            child: _buildRightControls(player, viewport),
+                          ),
+
+                          // Selected army banner (top-center)
                           if (widget.engine.selectedDivisionIds.isNotEmpty)
                             Positioned(
                               top: 8,
-                              left: 12,
-                              right: 12,
-                              child: _buildSelectedArmyBanner(),
+                              left: 96,
+                              right: 96,
+                              child: Center(child: _buildSelectedArmyBanner()),
                             ),
 
-                          // Map mode pills (top-right or bottom-left)
-                          Positioned(
-                            right: 8,
-                            top: widget.engine.selectedDivisionIds.isNotEmpty ? 56 : 8,
-                            child: _buildMapModeColumn(),
-                          ),
-
-                          // Province Inspector card
+                          // Compact Bottom-Left Province Inspector (landscape friendly)
                           if (widget.engine.selectedProvince != null)
                             Positioned(
-                              left: 8,
-                              right: 8,
+                              left: 86,
                               bottom: 8,
-                              child: _buildProvinceCard(widget.engine.selectedProvince!),
+                              child: SizedBox(
+                                width: 375,
+                                child: _buildProvinceCard(widget.engine.selectedProvince!),
+                              ),
+                            ),
+
+                          // Interactive Event Popup Overlay
+                          if (widget.engine.pendingEvent != null)
+                            Positioned.fill(
+                              child: Container(
+                                color: Colors.black54,
+                                alignment: Alignment.center,
+                                child: _buildEventDialog(widget.engine.pendingEvent!),
+                              ),
                             ),
                         ],
                       );
                     },
                   ),
                 ),
-                _buildBottomActionBar(),
               ],
             ),
           ),
@@ -148,100 +197,94 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
-  Widget _buildTopBar(Country player) {
+  Widget _buildLandscapeTopBar(Country player) {
     final net = player.lastDailyIncome - player.lastDailyExpense;
     final netStr = '${net >= 0 ? '+' : ''}${net.toStringAsFixed(1)}';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: const BoxDecoration(
-        color: Color(0xFF111827),
-        border: Border(bottom: BorderSide(color: Color(0xFF263244))),
+        color: Color(0xFF0F1725),
+        border: Border(bottom: BorderSide(color: Color(0xFF263348))),
       ),
-      child: Column(
+      child: Row(
         children: [
-          Row(
-            children: [
-              // Country badge
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: player.color,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: Colors.white30),
+            ),
+            child: Text(player.id,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11)),
+          ),
+          const SizedBox(width: 6),
+          Text(player.name,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+          const SizedBox(width: 10),
+          _statChip(Icons.monetization_on, '${player.treasury.round()} ($netStr)', const Color(0xFFFBBF24)),
+          const SizedBox(width: 5),
+          _statChip(Icons.groups, _formatCompact(player.manpower), const Color(0xFF60A5FA)),
+          const SizedBox(width: 5),
+          _statChip(Icons.bolt, '${player.politicalPower.round()}', const Color(0xFFC084FC)),
+          const SizedBox(width: 5),
+          _statChip(Icons.balance, '${(player.stability * 100).round()}%', const Color(0xFF34D399)),
+          const SizedBox(width: 5),
+          _statChip(Icons.local_fire_department, 'WT ${widget.engine.worldTension.round()}%', const Color(0xFFF87171)),
+          const Spacer(),
+          if (player.activeFocus != null)
+            GestureDetector(
+              onTap: _openFocusSheet,
+              child: Container(
+                margin: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: player.color.withValues(alpha: 0.85),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white30),
+                  color: const Color(0xFF1E3A5F),
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: const Color(0xFF60A5FA)),
                 ),
                 child: Text(
-                  player.id,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                  '${player.activeFocus!.label} (${player.focusProgressDays}/${player.activeFocus!.durationDays}d)',
+                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
                 ),
               ),
-              const SizedBox(width: 8),
-              _statChip(Icons.monetization_on, '${player.treasury.round()} ($netStr)', const Color(0xFFFBBF24)),
-              const SizedBox(width: 6),
-              _statChip(Icons.groups, _formatCompact(player.manpower), const Color(0xFF60A5FA)),
-              const SizedBox(width: 6),
-              _statChip(Icons.bolt, '${player.politicalPower.round()}', const Color(0xFFC084FC)),
-              const Spacer(),
-              // Date & Speed
-              GestureDetector(
-                onTap: widget.engine.togglePause,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: widget.engine.speed == 0 ? const Color(0xFF7F1D1D) : const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: const Color(0xFF334155)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        widget.engine.speed == 0 ? Icons.play_arrow : Icons.pause,
-                        color: Colors.white,
-                        size: 14,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        widget.engine.formattedDate,
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                ),
+            ),
+          GestureDetector(
+            onTap: widget.engine.togglePause,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: widget.engine.speed == 0 ? const Color(0xFF7F1D1D) : const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: const Color(0xFF334155)),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(widget.engine.speed == 0 ? Icons.play_arrow : Icons.pause, color: Colors.white, size: 13),
+                  const SizedBox(width: 3),
+                  Text(widget.engine.formattedDate,
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 4),
-          // Speed selector row
-          Row(
-            children: [
-              Text(
-                player.name,
-                style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Stab ${(player.stability * 100).round()}% • Divs ${widget.engine.countryDivisions(player.id).length}',
-                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
-              ),
-              const Spacer(),
-              for (int s = 0; s <= 5; s++)
-                GestureDetector(
-                  onTap: () => widget.engine.setSpeed(s),
-                  child: Container(
-                    margin: const EdgeInsets.only(left: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: widget.engine.speed == s ? const Color(0xFFD97706) : const Color(0xFF1E293B),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      s == 0 ? '||' : '${s}x',
-                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                    ),
-                  ),
+          const SizedBox(width: 4),
+          for (int s = 1; s <= 5; s++)
+            GestureDetector(
+              onTap: () => widget.engine.setSpeed(s),
+              child: Container(
+                margin: const EdgeInsets.only(left: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                decoration: BoxDecoration(
+                  color: widget.engine.speed == s ? const Color(0xFFD97706) : const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(4),
                 ),
-            ],
-          ),
+                child: Text('${s}x',
+                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+              ),
+            ),
         ],
       ),
     );
@@ -250,82 +293,187 @@ class _GameScreenState extends State<GameScreen> {
   Widget _statChip(IconData icon, String text, Color color) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(6),
-      ),
+      decoration: BoxDecoration(color: const Color(0xFF1A2436), borderRadius: BorderRadius.circular(5)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: color, size: 13),
+          Icon(icon, color: color, size: 12),
           const SizedBox(width: 3),
-          Text(text, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+          Text(text, style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600)),
         ],
       ),
     );
   }
 
+  Widget _buildLeftDock(Country player) {
+    return Container(
+      width: 68,
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xE80F1725),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF263348)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _dockBtn(Icons.flag, 'Focus', _openFocusSheet,
+              badge: player.activeFocus == null ? '!' : null),
+          _dockBtn(Icons.military_tech, 'Army', _openArmySheet),
+          _dockBtn(Icons.account_balance, 'Economy', _openEconomySheet),
+          _dockBtn(Icons.public, 'Diplomacy', () => _openDiplomacySheet()),
+          _dockBtn(Icons.science, 'Tech', _openTechSheet),
+          _dockBtn(Icons.leaderboard, 'Ledger', _openLedgerSheet),
+          _dockBtn(Icons.article, 'Log', _openEventsSheet),
+        ],
+      ),
+    );
+  }
+
+  Widget _dockBtn(IconData icon, String label, VoidCallback onTap, {String? badge}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: const Color(0xFFE2E8F0), size: 17),
+                const SizedBox(height: 1),
+                Text(label, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 9.5)),
+              ],
+            ),
+            if (badge != null)
+              Positioned(
+                right: 8,
+                top: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: const BoxDecoration(color: Color(0xFFD97706), shape: BoxShape.circle),
+                  child: Text(badge, style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightControls(Country player, Size viewport) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        // 2.5D & Capital Camera buttons
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: const Color(0xE80F1725),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF263348)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onTap: () => setState(() => _is25D = !_is25D),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: _is25D ? const Color(0xFF2563EB) : const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(_is25D ? '2.5D' : '2D',
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                ),
+              ),
+              const SizedBox(width: 4),
+              GestureDetector(
+                onTap: () {
+                  if (player.capitalProvinceId != null) {
+                    _centerOnProvince(player.capitalProvinceId!, viewport);
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Icon(Icons.my_location, color: Color(0xFFFBBF24), size: 14),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        // Map Modes
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: const Color(0xE80F1725),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF263348)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: MapMode.values.map((m) {
+              final active = widget.engine.mapMode == m;
+              return GestureDetector(
+                onTap: () => widget.engine.setMapMode(m),
+                child: Container(
+                  width: 68,
+                  margin: const EdgeInsets.symmetric(vertical: 1.5),
+                  padding: const EdgeInsets.symmetric(vertical: 3.5, horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: active ? const Color(0xFFD97706) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    m.label,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: active ? Colors.white : const Color(0xFF94A3B8),
+                      fontSize: 9.5,
+                      fontWeight: active ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildSelectedArmyBanner() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
         color: const Color(0xEE1E3A5F),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: const Color(0xFFFBBF24)),
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.military_tech, color: Color(0xFFFBBF24), size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '${widget.engine.selectedDivisionIds.length} division(s) selected — tap a province then press Move/Attack',
-              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
-            ),
+          const Icon(Icons.military_tech, color: Color(0xFFFBBF24), size: 16),
+          const SizedBox(width: 6),
+          Text(
+            '${widget.engine.selectedDivisionIds.length} div(s) selected — tap target province',
+            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
           ),
+          const SizedBox(width: 8),
           GestureDetector(
             onTap: widget.engine.clearDivisionSelection,
-            child: const Icon(Icons.close, color: Colors.white70, size: 18),
+            child: const Icon(Icons.close, color: Colors.white70, size: 16),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildMapModeColumn() {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xDD111827),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFF263244)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: MapMode.values.map((m) {
-          final active = widget.engine.mapMode == m;
-          return GestureDetector(
-            onTap: () => widget.engine.setMapMode(m),
-            child: Container(
-              width: 68,
-              margin: const EdgeInsets.symmetric(vertical: 2),
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-              decoration: BoxDecoration(
-                color: active ? const Color(0xFFD97706) : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
-              ),
-              child: Text(
-                m.label,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: active ? Colors.white : const Color(0xFF94A3B8),
-                  fontSize: 10,
-                  fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                ),
-              ),
-            ),
-          );
-        }).toList(),
       ),
     );
   }
@@ -335,17 +483,20 @@ class _GameScreenState extends State<GameScreen> {
     final controller = widget.engine.countries[p.controllerId];
     final divs = widget.engine.divisionsInProvince(p.id);
     final playerDivs = divs.where((d) => d.countryId == widget.engine.playerCountryId).toList();
+    final isOwnedByPlayer = p.ownerId == widget.engine.playerCountryId;
     final isControlledByPlayer = p.controllerId == widget.engine.playerCountryId;
     final canMoveHere = widget.engine.selectedDivisionIds.isNotEmpty &&
         widget.engine.canEnterProvince(widget.engine.playerCountryId, p.id);
     final isEnemy = widget.engine.areAtWar(widget.engine.playerCountryId, p.controllerId);
+    final isCore = p.isCoreOf(widget.engine.playerCountryId);
 
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: const Color(0xF0111827),
-        borderRadius: BorderRadius.circular(12),
+        color: const Color(0xF20F1725),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: const Color(0xFF334155)),
+        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 10)],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -354,8 +505,8 @@ class _GameScreenState extends State<GameScreen> {
           Row(
             children: [
               Container(
-                width: 12,
-                height: 12,
+                width: 11,
+                height: 11,
                 decoration: BoxDecoration(color: controller?.color ?? Colors.grey, shape: BoxShape.circle),
               ),
               const SizedBox(width: 6),
@@ -364,13 +515,13 @@ class _GameScreenState extends State<GameScreen> {
                   '${p.name} (${controller?.name ?? p.controllerId})',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
-                  color: p.terrain.mapColor.withValues(alpha: 0.35),
+                  color: p.terrain.mapColor.withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(p.terrain.label, style: const TextStyle(color: Colors.white, fontSize: 10)),
@@ -378,22 +529,17 @@ class _GameScreenState extends State<GameScreen> {
               const SizedBox(width: 6),
               GestureDetector(
                 onTap: () => widget.engine.selectProvince(null),
-                child: const Icon(Icons.close, color: Colors.white54, size: 18),
+                child: const Icon(Icons.close, color: Colors.white54, size: 16),
               ),
             ],
           ),
           if (p.isOccupied)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                'Occupied (Owner: ${owner?.name ?? p.ownerId})',
-                style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 11),
-              ),
-            ),
-          const SizedBox(height: 6),
+            Text('Occupied (Owner: ${owner?.name ?? p.ownerId})',
+                style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 10.5)),
+          const SizedBox(height: 5),
           Wrap(
-            spacing: 10,
-            runSpacing: 4,
+            spacing: 8,
+            runSpacing: 3,
             children: [
               _miniInfo('Pop', _formatCompact(p.population)),
               _miniInfo('Dev', '${p.taxDev}/${p.prodDev}/${p.manpDev}'),
@@ -404,19 +550,34 @@ class _GameScreenState extends State<GameScreen> {
               _miniInfo('Sup', '${p.supplyLimit.round()}'),
             ],
           ),
-          const SizedBox(height: 8),
-          // Action buttons row
+          if (isOwnedByPlayer && !p.isOccupied) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                _devBtn('+Tax (20 PP)', () => widget.engine.developProvince(p.id, 'tax')),
+                const SizedBox(width: 4),
+                _devBtn('+Prod (20 PP)', () => widget.engine.developProvince(p.id, 'prod')),
+                const SizedBox(width: 4),
+                _devBtn('+Pop (20 PP)', () => widget.engine.developProvince(p.id, 'manp')),
+                if (!isCore) ...[
+                  const SizedBox(width: 4),
+                  _devBtn('Core (25PP)', () => widget.engine.assimilateProvince(p.id), color: const Color(0xFF7C3AED)),
+                ],
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 if (canMoveHere)
                   Padding(
-                    padding: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.only(right: 5),
                     child: ElevatedButton.icon(
                       onPressed: () => widget.engine.orderSelectedDivisionsMove(p.id),
-                      icon: Icon(isEnemy ? Icons.gps_fixed : Icons.arrow_forward, size: 14),
-                      label: Text(isEnemy ? 'ATTACK' : 'MOVE HERE', style: const TextStyle(fontSize: 11)),
+                      icon: Icon(isEnemy ? Icons.gps_fixed : Icons.arrow_forward, size: 13),
+                      label: Text(isEnemy ? 'ATTACK' : 'MOVE', style: const TextStyle(fontSize: 10.5)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: isEnemy ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
                         foregroundColor: Colors.white,
@@ -426,11 +587,11 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                 if (playerDivs.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.only(right: 5),
                     child: ElevatedButton.icon(
                       onPressed: () => widget.engine.selectDivisionsInProvince(p.id),
-                      icon: const Icon(Icons.shield, size: 14),
-                      label: Text('Select ${playerDivs.length} Divs', style: const TextStyle(fontSize: 11)),
+                      icon: const Icon(Icons.shield, size: 13),
+                      label: Text('Select ${playerDivs.length}', style: const TextStyle(fontSize: 10.5)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF2563EB),
                         foregroundColor: Colors.white,
@@ -440,25 +601,25 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                 if (isControlledByPlayer) ...[
                   Padding(
-                    padding: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.only(right: 5),
                     child: OutlinedButton.icon(
                       onPressed: () => _openProvinceBuildSheet(p),
-                      icon: const Icon(Icons.construction, size: 14, color: Color(0xFFFBBF24)),
-                      label: const Text('Build', style: TextStyle(color: Colors.white, fontSize: 11)),
+                      icon: const Icon(Icons.construction, size: 13, color: Color(0xFFFBBF24)),
+                      label: const Text('Build', style: TextStyle(color: Colors.white, fontSize: 10.5)),
                       style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                     ),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _openRecruitSheet(p.id),
-                    icon: const Icon(Icons.add_circle_outline, size: 14, color: Color(0xFF34D399)),
-                    label: const Text('Recruit', style: TextStyle(color: Colors.white, fontSize: 11)),
+                    icon: const Icon(Icons.add_circle_outline, size: 13, color: Color(0xFF34D399)),
+                    label: const Text('Recruit', style: TextStyle(color: Colors.white, fontSize: 10.5)),
                     style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                   ),
                 ] else if (!isEnemy)
                   OutlinedButton.icon(
                     onPressed: () => _openDiplomacySheet(initialCountryId: p.controllerId),
-                    icon: const Icon(Icons.handshake, size: 14, color: Color(0xFF60A5FA)),
-                    label: const Text('Diplomacy', style: TextStyle(color: Colors.white, fontSize: 11)),
+                    icon: const Icon(Icons.handshake, size: 13, color: Color(0xFF60A5FA)),
+                    label: const Text('Diplomacy', style: TextStyle(color: Colors.white, fontSize: 10.5)),
                     style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                   ),
               ],
@@ -469,52 +630,170 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  Widget _devBtn(String label, VoidCallback onTap, {Color color = const Color(0xFF1E293B)}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: const Color(0xFF334155)),
+        ),
+        child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600)),
+      ),
+    );
+  }
+
   Widget _miniInfo(String label, String val) {
     return Text.rich(
       TextSpan(
         children: [
-          TextSpan(text: '$label ', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-          TextSpan(text: val, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+          TextSpan(text: '$label ', style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5)),
+          TextSpan(text: val, style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold)),
         ],
       ),
     );
   }
 
-  Widget _buildBottomActionBar() {
+  Widget _buildEventDialog(InteractiveEvent ev) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-      decoration: const BoxDecoration(
-        color: Color(0xFF111827),
-        border: Border(top: BorderSide(color: Color(0xFF263244))),
+      width: 420,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111827),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFBBF24), width: 1.5),
+        boxShadow: const [BoxShadow(color: Colors.black87, blurRadius: 20)],
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _navBtn(Icons.military_tech, 'Army', () => _openArmySheet()),
-          _navBtn(Icons.account_balance, 'Economy', () => _openEconomySheet()),
-          _navBtn(Icons.public, 'Diplomacy', () => _openDiplomacySheet()),
-          _navBtn(Icons.science, 'Tech', () => _openTechSheet()),
-          _navBtn(Icons.notifications, 'Events', () => _openEventsSheet()),
+          Row(
+            children: [
+              const Icon(Icons.auto_stories, color: Color(0xFFFBBF24), size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(ev.title,
+                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(ev.description, style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5)),
+          const SizedBox(height: 12),
+          ...ev.choices.map((ch) => Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 6),
+                child: ElevatedButton(
+                  onPressed: () => widget.engine.resolveEventChoice(ch),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E293B),
+                    foregroundColor: Colors.white,
+                    alignment: Alignment.centerLeft,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(ch.label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                      Text(ch.effectSummary, style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 10.5)),
+                    ],
+                  ),
+                ),
+              )),
         ],
       ),
     );
   }
 
-  Widget _navBtn(IconData icon, String label, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: const Color(0xFFE2E8F0), size: 20),
-            const SizedBox(height: 2),
-            Text(label, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
-          ],
-        ),
+  void _openFocusSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF111827),
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: widget.engine,
+        builder: (_, __) {
+          final player = widget.engine.playerCountry!;
+          return Padding(
+            padding: const EdgeInsets.all(14),
+            child: SizedBox(
+              height: 290,
+              child: ListView(
+                children: [
+                  const Text('National Focuses & Decisions',
+                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  ...FocusId.values.map((f) {
+                    final completed = player.completedFocuses.contains(f);
+                    final active = player.activeFocus == f;
+                    return ListTile(
+                      dense: true,
+                      title: Text(f.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${f.description} (${f.durationDays} days)',
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                      trailing: completed
+                          ? const Icon(Icons.check_circle, color: Color(0xFF22C55E))
+                          : active
+                              ? Text('${player.focusProgressDays}/${f.durationDays}d',
+                                  style: const TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.bold))
+                              : ElevatedButton(
+                                  onPressed: player.activeFocus == null ? () => widget.engine.startFocus(f) : null,
+                                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
+                                  child: const Text('Start', style: TextStyle(fontSize: 11)),
+                                ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          );
+        },
       ),
+    );
+  }
+
+  void _openLedgerSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF111827),
+      isScrollControlled: true,
+      builder: (_) {
+        final list = widget.engine.countries.values
+            .where((c) => widget.engine.ownedProvinces(c.id).isNotEmpty)
+            .toList()
+          ..sort((a, b) => widget.engine.ownedProvinces(b.id).length.compareTo(widget.engine.ownedProvinces(a.id).length));
+        return Padding(
+          padding: const EdgeInsets.all(14),
+          child: SizedBox(
+            height: 300,
+            child: ListView.builder(
+              itemCount: list.take(25).length + 1,
+              itemBuilder: (_, idx) {
+                if (idx == 0) {
+                  return const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text('World Ledger — Great Powers',
+                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  );
+                }
+                final c = list[idx - 1];
+                final provs = widget.engine.ownedProvinces(c.id).length;
+                final divs = widget.engine.countryDivisions(c.id).length;
+                return ListTile(
+                  dense: true,
+                  leading: Text('#$idx', style: const TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.bold)),
+                  title: Text(c.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                  trailing: Text('$provs Provs • $divs Divs • +${c.lastDailyIncome.round()}g/d',
+                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -527,33 +806,29 @@ class _GameScreenState extends State<GameScreen> {
         builder: (context, __) {
           return Padding(
             padding: const EdgeInsets.all(14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Construct in ${p.name}',
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: BuildingType.values.map((b) {
-                      final canAfford = (widget.engine.playerCountry?.treasury ?? 0) >= b.cost;
-                      return ListTile(
-                        dense: true,
-                        title: Text(b.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-                        subtitle: Text('${b.description} • ${b.buildDays}d',
-                            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                        trailing: ElevatedButton(
-                          onPressed: canAfford ? () => widget.engine.queueBuilding(p.id, b) : null,
-                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
-                          child: Text('${b.cost.round()}g', style: const TextStyle(fontSize: 12)),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ],
+            child: SizedBox(
+              height: 280,
+              child: ListView(
+                children: [
+                  Text('Construct in ${p.name}',
+                      style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  ...BuildingType.values.map((b) {
+                    final canAfford = (widget.engine.playerCountry?.treasury ?? 0) >= b.cost;
+                    return ListTile(
+                      dense: true,
+                      title: Text(b.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${b.description} • ${b.buildDays}d',
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                      trailing: ElevatedButton(
+                        onPressed: canAfford ? () => widget.engine.queueBuilding(p.id, b) : null,
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
+                        child: Text('${b.cost.round()}g', style: const TextStyle(fontSize: 12)),
+                      ),
+                    );
+                  }),
+                ],
+              ),
             ),
           );
         },
@@ -571,36 +846,32 @@ class _GameScreenState extends State<GameScreen> {
           final player = widget.engine.playerCountry!;
           return Padding(
             padding: const EdgeInsets.all(14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Recruit Division in ${widget.engine.provinces[provinceId].name}',
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: UnitType.values.map((u) {
-                      final canAfford = player.treasury >= u.goldCost && player.manpower >= u.manpowerCost;
-                      return ListTile(
-                        dense: true,
-                        title: Text('${u.label} (${u.shortCode})',
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-                        subtitle: Text(
-                          'ATK ${u.attack.round()} • DEF ${u.defense.round()} • BRK ${u.breakthrough.round()} • MP ${u.manpowerCost}',
-                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                        ),
-                        trailing: ElevatedButton(
-                          onPressed: canAfford ? () => widget.engine.queueRecruitment(provinceId, u) : null,
-                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
-                          child: Text('${u.goldCost.round()}g', style: const TextStyle(fontSize: 12)),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ],
+            child: SizedBox(
+              height: 280,
+              child: ListView(
+                children: [
+                  Text('Recruit Division in ${widget.engine.provinces[provinceId].name}',
+                      style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  ...UnitType.values.map((u) {
+                    final canAfford = player.treasury >= u.goldCost && player.manpower >= u.manpowerCost;
+                    return ListTile(
+                      dense: true,
+                      title: Text('${u.label} (${u.shortCode})',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        'ATK ${u.attack.round()} • DEF ${u.defense.round()} • BRK ${u.breakthrough.round()} • MP ${u.manpowerCost}',
+                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                      ),
+                      trailing: ElevatedButton(
+                        onPressed: canAfford ? () => widget.engine.queueRecruitment(provinceId, u) : null,
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
+                        child: Text('${u.goldCost.round()}g', style: const TextStyle(fontSize: 12)),
+                      ),
+                    );
+                  }),
+                ],
+              ),
             ),
           );
         },
@@ -615,7 +886,7 @@ class _GameScreenState extends State<GameScreen> {
       isScrollControlled: true,
       builder: (_) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.6,
+        initialChildSize: 0.72,
         builder: (context, scrollCtrl) => ListenableBuilder(
           listenable: widget.engine,
           builder: (_, __) {
@@ -693,7 +964,7 @@ class _GameScreenState extends State<GameScreen> {
       isScrollControlled: true,
       builder: (_) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.62,
+        initialChildSize: 0.72,
         builder: (context, scrollCtrl) => ListenableBuilder(
           listenable: widget.engine,
           builder: (_, __) {
@@ -769,7 +1040,7 @@ class _GameScreenState extends State<GameScreen> {
       isScrollControlled: true,
       builder: (_) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.72,
+        initialChildSize: 0.78,
         builder: (context, scrollCtrl) => ListenableBuilder(
           listenable: widget.engine,
           builder: (_, __) {
@@ -899,8 +1170,8 @@ class _GameScreenState extends State<GameScreen> {
             title: Text('Peace with ${target.name} (Warscore: $ws%)',
                 style: const TextStyle(color: Colors.white, fontSize: 16)),
             content: SizedBox(
-              width: double.maxFinite,
-              height: 280,
+              width: 360,
+              height: 220,
               child: occupiedByPlayer.isEmpty
                   ? const Center(
                       child: Text(
@@ -929,10 +1200,7 @@ class _GameScreenState extends State<GameScreen> {
                     ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               ElevatedButton(
                 onPressed: () {
                   widget.engine.makePeace(target.id, selectedToAnnex.toList());
@@ -958,29 +1226,31 @@ class _GameScreenState extends State<GameScreen> {
           final player = widget.engine.playerCountry!;
           return Padding(
             padding: const EdgeInsets.all(14),
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                Text('Technology & Doctrines (PP: ${player.politicalPower.round()})',
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                ...TechId.values.map((t) {
-                  final unlocked = player.unlockedTechs.contains(t);
-                  final canUnlock = !unlocked && player.politicalPower >= t.cost;
-                  return ListTile(
-                    dense: true,
-                    title: Text(t.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-                    subtitle: Text(t.description, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                    trailing: unlocked
-                        ? const Icon(Icons.check_circle, color: Color(0xFF22C55E))
-                        : ElevatedButton(
-                            onPressed: canUnlock ? () => widget.engine.unlockTech(t) : null,
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF7C3AED)),
-                            child: Text('${t.cost.round()} PP', style: const TextStyle(fontSize: 11)),
-                          ),
-                  );
-                }),
-              ],
+            child: SizedBox(
+              height: 280,
+              child: ListView(
+                children: [
+                  Text('Technology & Doctrines (PP: ${player.politicalPower.round()})',
+                      style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  ...TechId.values.map((t) {
+                    final unlocked = player.unlockedTechs.contains(t);
+                    final canUnlock = !unlocked && player.politicalPower >= t.cost;
+                    return ListTile(
+                      dense: true,
+                      title: Text(t.label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text(t.description, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                      trailing: unlocked
+                          ? const Icon(Icons.check_circle, color: Color(0xFF22C55E))
+                          : ElevatedButton(
+                              onPressed: canUnlock ? () => widget.engine.unlockTech(t) : null,
+                              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF7C3AED)),
+                              child: Text('${t.cost.round()} PP', style: const TextStyle(fontSize: 11)),
+                            ),
+                    );
+                  }),
+                ],
+              ),
             ),
           );
         },
@@ -996,23 +1266,25 @@ class _GameScreenState extends State<GameScreen> {
         listenable: widget.engine,
         builder: (_, __) => Padding(
           padding: const EdgeInsets.all(14),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              const Text('Chronicle & Events',
-                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              ...widget.engine.events.map((e) => ListTile(
-                    dense: true,
-                    leading: Icon(
-                      e.isUrgent ? Icons.warning_amber : Icons.article,
-                      color: e.isUrgent ? const Color(0xFFEF4444) : const Color(0xFFFBBF24),
-                    ),
-                    title: Text(e.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
-                    subtitle: Text('${e.dateString} — ${e.description}',
-                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                  )),
-            ],
+          child: SizedBox(
+            height: 280,
+            child: ListView(
+              children: [
+                const Text('Chronicle & Events',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                ...widget.engine.events.map((e) => ListTile(
+                      dense: true,
+                      leading: Icon(
+                        e.isUrgent ? Icons.warning_amber : Icons.article,
+                        color: e.isUrgent ? const Color(0xFFEF4444) : const Color(0xFFFBBF24),
+                      ),
+                      title: Text(e.title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${e.dateString} — ${e.description}',
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                    )),
+              ],
+            ),
           ),
         ),
       ),

@@ -66,4 +66,25 @@ void main() {
     }
     engine.dispose();
   });
+
+  test('National focuses, province development, and events work', () {
+    final engine = GameEngine();
+    engine.loadFromJsonString(mapJson, ScenarioId.year1936, 'TUR');
+    final player = engine.playerCountry!;
+    final capId = player.capitalProvinceId!;
+    final initialTax = engine.provinces[capId].taxDev;
+
+    expect(engine.developProvince(capId, 'tax'), isTrue);
+    expect(engine.provinces[capId].taxDev, equals(initialTax + 1));
+
+    expect(engine.startFocus(FocusId.warPropaganda), isTrue);
+    for (int i = 0; i < 46; i++) {
+      engine.tickDay();
+    }
+    expect(player.completedFocuses.contains(FocusId.warPropaganda), isTrue);
+    expect(engine.pendingEvent, isNotNull);
+    engine.resolveEventChoice(engine.pendingEvent!.choices.first);
+    expect(engine.pendingEvent, isNull);
+    engine.dispose();
+  });
 }

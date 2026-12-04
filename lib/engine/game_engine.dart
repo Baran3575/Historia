@@ -24,6 +24,8 @@ class GameEngine extends ChangeNotifier {
   Map<String, DiplomaticRelation> relations = {};
   List<Battle> battles = [];
   List<GameEvent> events = [];
+  InteractiveEvent? pendingEvent;
+  double worldTension = 10.0;
 
   String playerCountryId = 'TUR';
   int? selectedProvinceId;
@@ -56,6 +58,8 @@ class GameEngine extends ChangeNotifier {
     divisions = setup.divisions;
     relations = setup.relations;
     battles = [];
+    pendingEvent = null;
+    worldTension = selectedScenario == ScenarioId.year1936 ? 22.0 : 10.0;
     events = [
       GameEvent(
         id: 'ev_start',
@@ -184,6 +188,9 @@ class GameEngine extends ChangeNotifier {
     if (dayCount % 6 == 0) {
       _tickAI();
     }
+    if (dayCount % 45 == 0 && pendingEvent == null) {
+      _triggerRandomPlayerEvent();
+    }
 
     notifyListeners();
   }
@@ -239,9 +246,21 @@ class GameEngine extends ChangeNotifier {
       if (isNewMonth) {
         final ownedPop = provinces
             .where((p) => p.ownerId == c.id && !p.isOccupied)
-            .fold<int>(0, (s, p) => s + p.population);
+            .fold<int>(0, (s, p) => s + (p.isCoreOf(c.id) ? p.population : (p.population * 0.25).round()));
         final monthlyMp = (ownedPop * c.conscriptionLaw.recruitablePopRatio * 0.025).round();
         c.manpower += monthlyMp;
+      }
+
+      // National Focus advancement
+      if (c.activeFocus != null) {
+        c.focusProgressDays++;
+        if (c.focusProgressDays >= c.activeFocus!.durationDays) {
+          final done = c.activeFocus!;
+          c.activeFocus = null;
+          c.focusProgressDays = 0;
+          c.completedFocuses.add(done);
+          _applyFocusReward(c, done);
+        }
       }
 
       // Construction queue (civilian factories speed up builds)
@@ -708,6 +727,7 @@ class GameEngine extends ChangeNotifier {
     rel.militaryAccess = false;
     rel.opinion = (rel.opinion - 80).clamp(-100, 100);
     rel.warscoreA = 0;
+    worldTension = (worldTension + 12.0).clamp(0.0, 100.0);
 
     _addEvent(
       'War Declared!',
@@ -727,7 +747,13 @@ class GameEngine extends ChangeNotifier {
       if (prov.ownerId == targetCountryId || prov.controllerId == playerCountryId) {
         prov.ownerId = playerCountryId;
         prov.controllerId = playerCountryId;
+        if (!prov.isCoreOf(playerCountryId)) {
+          prov.unrest = (prov.unrest + 0.45).clamp(0.0, 1.0);
+        }
       }
+    }
+    if (annexedProvinceIds.isNotEmpty) {
+      worldTension = (worldTension + annexedProvinceIds.length * 1.5).clamp(0.0, 100.0);
     }
 
     // Return any remaining non-annexed occupied provinces
@@ -810,6 +836,141 @@ class GameEngine extends ChangeNotifier {
     p.conscriptionLaw = law;
     _recomputeEconomySnapshot();
     notifyListeners();
+  }
+
+  bool startFocus(FocusId focus) {
+    final p = playerCountry;
+    if (p == null || p.activeFocus != null || p.completedFocuses.contains(focus)) return false;
+    p.activeFocus = focus;
+    p.focusProgressDays = 0;
+    notifyListeners();
+    return true;
+  }
+
+  void _applyFocusReward(Country c, FocusId focus) {
+    final capId = c.capitalProvinceId ?? controlledProvinces(c.id).firstOrNull?.id;
+    switch (focus) {
+      case FocusId.industrialHeartland:
+        if (capId != null) {
+          provinces[capId].civilianFactories += 2;
+        }
+        c.treasury += 150;
+        break;
+      case FocusId.militaryAcademy:
+        c.manpower += 25000;
+        for (final d in countryDivisions(c.id)) {
+          d.experience = (d.experience + 0.15).clamp(0.0, 1.0);
+        }
+        break;
+      case FocusId.fortifyBorders:
+        final borderProvs = ownedProvinces(c.id)
+            .where((p) => p.neighbors.any((nid) => provinces[nid].ownerId != c.id))
+            .take(3);
+        for (final p in borderProvs) {
+          p.fortLevel = (p.fortLevel + 1).clamp(0, 5);
+        }
+        break;
+      case FocusId.warPropaganda:
+        c.warSupport = (c.warSupport + 0.12).clamp(0.0, 1.0);
+        c.politicalPower += 35;
+        break;
+      case FocusId.economicReform:
+        c.stability = (c.stability + 0.08).clamp(0.0, 1.0);
+        c.treasury += 300;
+        break;
+      case FocusId.logisticsCommand:
+        if (capId != null) {
+          provinces[capId].infrastructure = (provinces[capId].infrastructure + 1).clamp(1, 10);
+          provinces[capId].supplyHubLevel = (provinces[capId].supplyHubLevel + 1).clamp(0, 3);
+        }
+        break;
+    }
+    if (c.isPlayer) {
+      _addEvent('Focus Completed: ${focus.label}', focus.description);
+    }
+  }
+
+  bool developProvince(int provinceId, String kind) {
+    final c = playerCountry;
+    final p = provinces[provinceId];
+    if (c == null || p.ownerId != c.id || p.isOccupied) return false;
+    const cost = 20.0;
+    if (c.politicalPower < cost) return false;
+    c.politicalPower -= cost;
+    if (kind == 'tax') {
+      p.taxDev++;
+    } else if (kind == 'prod') {
+      p.prodDev++;
+    } else {
+      p.manpDev++;
+      p.population = (p.population * 1.04).round();
+    }
+    _recomputeEconomySnapshot();
+    notifyListeners();
+    return true;
+  }
+
+  bool assimilateProvince(int provinceId) {
+    final c = playerCountry;
+    final p = provinces[provinceId];
+    if (c == null || p.ownerId != c.id || p.isCoreOf(c.id)) return false;
+    const ppCost = 25.0;
+    const goldCost = 120.0;
+    if (c.politicalPower < ppCost || c.treasury < goldCost) return false;
+    c.politicalPower -= ppCost;
+    c.treasury -= goldCost;
+    p.cores.add(c.id);
+    p.unrest = 0.0;
+    _recomputeEconomySnapshot();
+    _addEvent('Province Integrated', '${p.name} is now a core province.');
+    notifyListeners();
+    return true;
+  }
+
+  void resolveEventChoice(EventChoice choice) {
+    final c = playerCountry;
+    if (c != null) {
+      c.treasury += choice.treasuryDelta;
+      c.manpower = max(0, c.manpower + choice.manpowerDelta);
+      c.politicalPower = (c.politicalPower + choice.ppDelta).clamp(0.0, 999.0);
+      c.stability = (c.stability + choice.stabilityDelta).clamp(0.0, 1.0);
+      c.warSupport = (c.warSupport + choice.warSupportDelta).clamp(0.0, 1.0);
+    }
+    pendingEvent = null;
+    notifyListeners();
+  }
+
+  void _triggerRandomPlayerEvent() {
+    const pool = [
+      InteractiveEvent(
+        id: 'ev_boom',
+        title: 'Industrial Boom',
+        description: 'Private investors and state engineers propose expanding domestic manufacturing.',
+        choices: [
+          EventChoice(label: 'Subsidize Industry', effectSummary: '-150g, +25 PP, +4% Stability', treasuryDelta: -150, ppDelta: 25, stabilityDelta: 0.04),
+          EventChoice(label: 'Tax the Windfall', effectSummary: '+220g, -3% Stability', treasuryDelta: 220, stabilityDelta: -0.03),
+        ],
+      ),
+      InteractiveEvent(
+        id: 'ev_academy',
+        title: 'Generals Demand Reform',
+        description: 'Young officers advocate modernizing tactics and expanding recruitment.',
+        choices: [
+          EventChoice(label: 'Embrace Reform', effectSummary: '-120g, +18,000 Manpower, +5% War Support', treasuryDelta: -120, manpowerDelta: 18000, warSupportDelta: 0.05),
+          EventChoice(label: 'Maintain Tradition', effectSummary: '+20 PP, +3% Stability', ppDelta: 20, stabilityDelta: 0.03),
+        ],
+      ),
+      InteractiveEvent(
+        id: 'ev_diplomacy',
+        title: 'International Trade Fair',
+        description: 'Foreign envoys gather to negotiate tariffs and diplomatic prestige.',
+        choices: [
+          EventChoice(label: 'Host Grand Pavilion', effectSummary: '-100g, +30 PP', treasuryDelta: -100, ppDelta: 30),
+          EventChoice(label: 'Focus on Domestic Trade', effectSummary: '+140g, +2% Stability', treasuryDelta: 140, stabilityDelta: 0.02),
+        ],
+      ),
+    ];
+    pendingEvent = pool[_rng.nextInt(pool.length)];
   }
 
   void _addEvent(String title, String description, {bool isUrgent = false}) {

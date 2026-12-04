@@ -130,7 +130,9 @@ enum MapMode {
   terrain('Terrain'),
   diplomacy('Diplomacy'),
   supply('Supply'),
-  development('Economy');
+  development('Economy'),
+  population('Population'),
+  unrest('Unrest');
 
   final String label;
   const MapMode(this.label);
@@ -268,6 +270,7 @@ class Province {
 
   int victoryPoints;
   bool isCapital;
+  double unrest; // 0.0 - 1.0
 
   Province({
     required this.id,
@@ -296,7 +299,10 @@ class Province {
     this.universityLevel = 0,
     this.victoryPoints = 1,
     this.isCapital = false,
+    this.unrest = 0.0,
   }) : cores = cores ?? {ownerId};
+
+  bool isCoreOf(String cid) => cores.contains(cid);
 
   int get totalDev => taxDev + prodDev + manpDev;
 
@@ -434,6 +440,9 @@ class Country {
   ConscriptionLaw conscriptionLaw;
   int? capitalProvinceId;
   Set<TechId> unlockedTechs;
+  FocusId? activeFocus;
+  int focusProgressDays;
+  Set<FocusId> completedFocuses;
   List<ConstructionItem> constructionQueue;
   List<RecruitmentItem> recruitmentQueue;
   bool isPlayer;
@@ -456,12 +465,16 @@ class Country {
     this.conscriptionLaw = ConscriptionLaw.limited,
     this.capitalProvinceId,
     Set<TechId>? unlockedTechs,
+    this.activeFocus,
+    this.focusProgressDays = 0,
+    Set<FocusId>? completedFocuses,
     List<ConstructionItem>? constructionQueue,
     List<RecruitmentItem>? recruitmentQueue,
     this.isPlayer = false,
     this.lastDailyIncome = 0,
     this.lastDailyExpense = 0,
   })  : unlockedTechs = unlockedTechs ?? {},
+        completedFocuses = completedFocuses ?? {},
         constructionQueue = constructionQueue ?? [],
         recruitmentQueue = recruitmentQueue ?? [];
 }
@@ -565,5 +578,53 @@ class GameEvent {
     required this.description,
     required this.dateString,
     this.isUrgent = false,
+  });
+}
+
+enum FocusId {
+  industrialHeartland('Industrialize Heartland', '+2 Civilian Factories in Capital & +150g', 25),
+  militaryAcademy('Military Academy', '+15% Army Experience & +25,000 Manpower', 20),
+  fortifyBorders('Fortify Frontiers', '+1 Fort Level in up to 3 border provinces', 25),
+  warPropaganda('War Propaganda', '+12% War Support & +35 Political Power', 15),
+  economicReform('Monetary & Tax Reform', '+8% Stability & +300 Treasury', 22),
+  logisticsCommand('Logistics Command', '+1 Infrastructure in Capital & +1 Supply Hub', 24);
+
+  final String label;
+  final String description;
+  final int durationDays;
+  const FocusId(this.label, this.description, this.durationDays);
+}
+
+class EventChoice {
+  final String label;
+  final String effectSummary;
+  final double treasuryDelta;
+  final int manpowerDelta;
+  final double ppDelta;
+  final double stabilityDelta;
+  final double warSupportDelta;
+
+  const EventChoice({
+    required this.label,
+    required this.effectSummary,
+    this.treasuryDelta = 0,
+    this.manpowerDelta = 0,
+    this.ppDelta = 0,
+    this.stabilityDelta = 0,
+    this.warSupportDelta = 0,
+  });
+}
+
+class InteractiveEvent {
+  final String id;
+  final String title;
+  final String description;
+  final List<EventChoice> choices;
+
+  const InteractiveEvent({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.choices,
   });
 }

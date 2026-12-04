@@ -31,7 +31,7 @@ jobs:
           if [ ! -d "android" ]; then
             flutter create --platforms=android --project-name historia --org com.historia.game /tmp/scaffold
             cp -r /tmp/scaffold/android ./android
-            sed -i 's/android:label="historia"/android:label="Historia"/g' android/app/src/main/AndroidManifest.xml || true
+            sed -i 's/android:label="historia"/android:label="Historia" android:screenOrientation="sensorLandscape"/g' android/app/src/main/AndroidManifest.xml || true
           fi
 
       - name: Install dependencies
