@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../engine/game_engine.dart';
 import '../engine/models.dart';
+import '../map/map_painter.dart';
 import 'game_screen.dart';
 
 class ScenarioSelectScreen extends StatefulWidget {
@@ -13,16 +14,32 @@ class ScenarioSelectScreen extends StatefulWidget {
 }
 
 class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
+  static const _bg = Color(0xFF0A0E14);
+  static const _surface = Color(0xEC111722);
+  static const _border = Color(0xFF283244);
+  static const _gold = Color(0xFFC89B3C);
+  static const _textPrimary = Color(0xFFF1F5F9);
+  static const _textMuted = Color(0xFF94A3B8);
+
   ScenarioId _scenario = ScenarioId.year1936;
   String _search = '';
   String? _rawMapJson;
   final GameEngine _previewEngine = GameEngine();
+  MapPathCache? _pathCache;
+  final TransformationController _transformCtrl = TransformationController();
+  double _zoomScale = 1.2;
   bool _loading = true;
   String _selectedCountryId = 'TUR';
 
   @override
   void initState() {
     super.initState();
+    _transformCtrl.addListener(() {
+      final s = _transformCtrl.value.getMaxScaleOnAxis();
+      if ((s - _zoomScale).abs() > 0.06) {
+        setState(() => _zoomScale = s);
+      }
+    });
     _loadMap();
   }
 
@@ -36,16 +53,49 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
     if (_rawMapJson == null) return;
     setState(() => _loading = true);
     _previewEngine.loadFromJsonString(_rawMapJson!, _scenario, 'TUR');
+    _pathCache = MapPathCache.build(_previewEngine.provinces);
     if (!_previewEngine.countries.containsKey(_selectedCountryId)) {
       _selectedCountryId = _previewEngine.countries.keys.first;
     }
+    _previewEngine.playerCountryId = _selectedCountryId;
+    _previewEngine.selectedProvinceId = _previewEngine.countries[_selectedCountryId]?.capitalProvinceId;
     setState(() => _loading = false);
   }
 
   @override
   void dispose() {
+    _transformCtrl.dispose();
     _previewEngine.dispose();
     super.dispose();
+  }
+
+  void _selectCountry(String countryId, {Size? viewport}) {
+    setState(() {
+      _selectedCountryId = countryId;
+      _previewEngine.playerCountryId = countryId;
+      final capId = _previewEngine.countries[countryId]?.capitalProvinceId;
+      _previewEngine.selectedProvinceId = capId;
+      if (capId != null && viewport != null) {
+        final c = _previewEngine.provinces[capId].center;
+        const scale = 2.0;
+        final tx = (viewport.width - 280) / 2 - c.dx * scale;
+        final ty = viewport.height / 2 - c.dy * scale;
+        _transformCtrl.value = Matrix4.identity()
+          ..translate(tx, ty)
+          ..scale(scale);
+        _zoomScale = scale;
+      }
+    });
+  }
+
+  void _handleMapTap(TapUpDetails details) {
+    final scenePt = _transformCtrl.toScene(details.localPosition);
+    for (final p in _previewEngine.provinces) {
+      if (p.containsPoint(scenePt)) {
+        _selectCountry(p.ownerId);
+        break;
+      }
+    }
   }
 
   void _startGame(String countryId) {
@@ -59,6 +109,13 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_loading || _pathCache == null) {
+      return const Scaffold(
+        backgroundColor: _bg,
+        body: Center(child: CircularProgressIndicator(color: _gold)),
+      );
+    }
+
     final countries = _previewEngine.countries.values.toList();
     final provCounts = <String, int>{};
     final popCounts = <String, int>{};
@@ -80,257 +137,270 @@ class _ScenarioSelectScreenState extends State<ScenarioSelectScreen> {
       return c.name.toLowerCase().contains(q) || c.id.toLowerCase().contains(q);
     }).toList();
 
-    final selectedCountry = _previewEngine.countries[_selectedCountryId] ?? countries.firstOrNull;
+    final selected = _previewEngine.countries[_selectedCountryId] ?? countries.first;
+    final selProvs = provCounts[selected.id] ?? 0;
+    final selPop = popCounts[selected.id] ?? 0;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF080E17),
-      body: SafeArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator(color: Color(0xFFFBBF24)))
-            : Row(
-                children: [
-                  // Left Column: Branding + Scenario Picker + Selected Nation Briefing
-                  Container(
-                    width: 320,
-                    padding: const EdgeInsets.all(14),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF0F1725),
-                      border: Border(right: BorderSide(color: Color(0xFF223047))),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.public, color: Color(0xFFFBBF24), size: 24),
-                            const SizedBox(width: 8),
-                            const Text(
-                              'HISTORIA',
-                              style: TextStyle(
-                                color: Color(0xFFF8FAFC),
-                                fontSize: 20,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 2.5,
-                              ),
-                            ),
-                            const Spacer(),
-                            Text(
-                              '${_previewEngine.provinces.length} Provs',
-                              style: const TextStyle(color: Color(0xFF64748B), fontSize: 11),
-                            ),
-                          ],
+      backgroundColor: _bg,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final viewport = constraints.biggest;
+          return Stack(
+            children: [
+              // Full-bleed interactive 2.5D world map
+              Positioned.fill(
+                child: GestureDetector(
+                  onTapUp: _handleMapTap,
+                  child: InteractiveViewer(
+                    transformationController: _transformCtrl,
+                    constrained: false,
+                    boundaryMargin: const EdgeInsets.all(300),
+                    minScale: 0.45,
+                    maxScale: 10.0,
+                    child: SizedBox(
+                      width: _previewEngine.mapWidth,
+                      height: _previewEngine.mapHeight,
+                      child: CustomPaint(
+                        painter: WorldMapPainter(
+                          engine: _previewEngine,
+                          pathCache: _pathCache!,
+                          zoomScale: _zoomScale,
+                          is25D: true,
+                          showUnits: false,
                         ),
-                        const SizedBox(height: 10),
-                        const Text('SELECT ERA',
-                            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
-                        const SizedBox(height: 6),
-                        ...ScenarioId.values.map((s) {
-                          final active = s == _scenario;
-                          return GestureDetector(
-                            onTap: () {
-                              if (s != _scenario) {
-                                _scenario = s;
-                                _rebuildPreview();
-                              }
-                            },
-                            child: Container(
-                              margin: const EdgeInsets.only(bottom: 6),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                              decoration: BoxDecoration(
-                                color: active ? const Color(0xFF1E3A5F) : const Color(0xFF151F30),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: active ? const Color(0xFFFBBF24) : const Color(0xFF243247),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Top-left masthead + Era segmented control
+              Positioned(
+                left: 16,
+                top: 14,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _surface,
+                    border: Border.all(color: _border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'HISTORIA',
+                        style: TextStyle(
+                          color: _textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Container(width: 1, height: 20, color: _border),
+                      const SizedBox(width: 12),
+                      ...ScenarioId.values.map((s) {
+                        final active = s == _scenario;
+                        return GestureDetector(
+                          onTap: () {
+                            if (s != _scenario) {
+                              _scenario = s;
+                              _rebuildPreview();
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: active ? _gold.withValues(alpha: 0.18) : Colors.transparent,
+                              border: Border(
+                                bottom: BorderSide(
+                                  color: active ? _gold : Colors.transparent,
+                                  width: 2,
                                 ),
                               ),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    s.yearLabel,
-                                    style: TextStyle(
-                                      color: active ? const Color(0xFFFDE047) : Colors.white,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      s.title,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
-                                    ),
-                                  ),
-                                ],
+                            ),
+                            child: Text(
+                              '${s.yearLabel} ${s.title}',
+                              style: TextStyle(
+                                color: active ? _gold : _textMuted,
+                                fontSize: 13,
+                                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                               ),
                             ),
-                          );
-                        }),
-                        const Spacer(),
-                        if (selectedCountry != null) ...[
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF131D2E),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: const Color(0xFF2B3B55)),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Right AoH2-style Nation Selection Drawer
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: 288,
+                child: Container(
+                  decoration: const BoxDecoration(
+                    color: _surface,
+                    border: Border(left: BorderSide(color: _border)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Search header
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                        child: TextField(
+                          onChanged: (v) => setState(() => _search = v.trim()),
+                          style: const TextStyle(color: _textPrimary, fontSize: 13),
+                          decoration: InputDecoration(
+                            hintText: 'Search nation...',
+                            hintStyle: const TextStyle(color: _textMuted, fontSize: 13),
+                            prefixIcon: const Icon(Icons.search, color: _textMuted, size: 18),
+                            filled: true,
+                            fillColor: _bg,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.zero,
+                              borderSide: const BorderSide(color: _border),
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.zero,
+                              borderSide: const BorderSide(color: _border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.zero,
+                              borderSide: const BorderSide(color: _gold),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 1, color: _border),
+                      // Nation list
+                      Expanded(
+                        child: ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1, color: _border),
+                          itemBuilder: (_, idx) {
+                            final c = filtered[idx];
+                            final isSel = c.id == _selectedCountryId;
+                            final provs = provCounts[c.id] ?? 0;
+                            return InkWell(
+                              onTap: () => _selectCountry(c.id, viewport: viewport),
+                              child: Container(
+                                color: isSel ? _gold.withValues(alpha: 0.14) : Colors.transparent,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                child: Row(
                                   children: [
                                     Container(
-                                      width: 28,
-                                      height: 28,
+                                      width: 22,
+                                      height: 16,
                                       decoration: BoxDecoration(
-                                        color: selectedCountry.color,
-                                        borderRadius: BorderRadius.circular(6),
+                                        color: c.color,
                                         border: Border.all(color: Colors.white24),
                                       ),
-                                      alignment: Alignment.center,
-                                      child: Text(selectedCountry.id,
-                                          style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 10),
                                     Expanded(
                                       child: Text(
-                                        selectedCountry.name,
+                                        c.name,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                                        style: TextStyle(
+                                          color: isSel ? _gold : _textPrimary,
+                                          fontSize: 13.5,
+                                          fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      '$provs',
+                                      style: const TextStyle(
+                                        color: _textMuted,
+                                        fontSize: 12,
+                                        fontFeatures: [FontFeature.tabularFigures()],
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  '${selectedCountry.ideology.label} • ${provCounts[selectedCountry.id] ?? 0} Provinces • '
-                                  '${_previewEngine.countryDivisions(selectedCountry.id).length} Divisions',
-                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const Divider(height: 1, color: _border),
+                      // Selected nation summary + single Play CTA
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        color: const Color(0xFF0C1018),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 24,
+                                  decoration: BoxDecoration(
+                                    color: selected.color,
+                                    border: Border.all(color: _gold),
+                                  ),
                                 ),
-                                const SizedBox(height: 10),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    onPressed: () => _startGame(selectedCountry.id),
-                                    icon: const Icon(Icons.play_arrow, size: 18),
-                                    label: const Text('START CAMPAIGN', style: TextStyle(fontWeight: FontWeight.bold)),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFFD97706),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    selected.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _textPrimary,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ),
                               ],
                             ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-
-                  // Right Column: Searchable Nation List
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                          child: TextField(
-                            onChanged: (v) => setState(() => _search = v.trim()),
-                            style: const TextStyle(color: Colors.white, fontSize: 13),
-                            decoration: InputDecoration(
-                              hintText: 'Search country or tag (Turkey, Germany, Ottoman, USA...)',
-                              hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-                              prefixIcon: const Icon(Icons.search, color: Color(0xFF64748B), size: 18),
-                              filled: true,
-                              fillColor: const Color(0xFF111927),
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(vertical: 9),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide: const BorderSide(color: Color(0xFF263244)),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide: const BorderSide(color: Color(0xFF263244)),
+                            const SizedBox(height: 6),
+                            Text(
+                              '${selected.ideology.label}  |  $selProvs provinces  |  ${_formatPop(selPop)}',
+                              style: const TextStyle(
+                                color: _textMuted,
+                                fontSize: 12,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
                             ),
-                          ),
-                        ),
-                        Expanded(
-                          child: GridView.builder(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 260,
-                              childAspectRatio: 3.1,
-                              crossAxisSpacing: 8,
-                              mainAxisSpacing: 8,
-                            ),
-                            itemCount: filtered.length,
-                            itemBuilder: (_, idx) {
-                              final c = filtered[idx];
-                              final isSel = c.id == _selectedCountryId;
-                              final provs = provCounts[c.id] ?? 0;
-                              final pop = popCounts[c.id] ?? 0;
-                              return GestureDetector(
-                                onTap: () => setState(() => _selectedCountryId = c.id),
-                                onDoubleTap: () => _startGame(c.id),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: isSel ? const Color(0xFF1E3A5F) : const Color(0xFF121B29),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: isSel ? const Color(0xFFFBBF24) : const Color(0xFF223047),
-                                      width: isSel ? 1.5 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 28,
-                                        height: 28,
-                                        decoration: BoxDecoration(
-                                          color: c.color,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        alignment: Alignment.center,
-                                        child: Text(c.id,
-                                            style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Text(
-                                              c.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12),
-                                            ),
-                                            Text(
-                                              '$provs Prov • ${_formatPop(pop)}',
-                                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton(
+                                onPressed: () => _startGame(selected.id),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _gold,
+                                  foregroundColor: const Color(0xFF0A0E14),
+                                  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+                                  padding: const EdgeInsets.symmetric(vertical: 11),
                                 ),
-                              );
-                            },
-                          ),
+                                child: const Text(
+                                  'Play Campaign',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
+            ],
+          );
+        },
       ),
     );
   }

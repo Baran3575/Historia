@@ -33,12 +33,14 @@ class WorldMapPainter extends CustomPainter {
   final MapPathCache pathCache;
   final double zoomScale;
   final bool is25D;
+  final bool showUnits;
 
   WorldMapPainter({
     required this.engine,
     required this.pathCache,
     required this.zoomScale,
     this.is25D = true,
+    this.showUnits = true,
   });
 
   @override
@@ -134,6 +136,11 @@ class WorldMapPainter extends CustomPainter {
     // 4. Country name labels (EU4/HOI4/AoH3 style)
     _drawCountryLabels(canvas);
 
+    // 4b. HOI4-style city/province dots & names when zoomed in
+    if (zoomScale >= 1.75) {
+      _drawProvinceCities(canvas);
+    }
+
     // 5. Highlight selected province & reachable neighbors
     if (engine.selectedProvinceId != null) {
       final selId = engine.selectedProvinceId!;
@@ -177,72 +184,114 @@ class WorldMapPainter extends CustomPainter {
       }
     }
 
-    // 7. Movement arrows
-    final arrowShadow = Paint()
+    if (showUnits) {
+      // 7. Movement arrows
+      final arrowShadow = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..color = const Color(0x88000000)
+        ..strokeWidth = (3.0 / zoomScale).clamp(1.0, 4.0);
+      final arrowPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = (2.2 / zoomScale).clamp(0.8, 3.0);
+
+      for (final d in engine.divisions) {
+        if (d.path.isEmpty) continue;
+        final from = engine.provinces[d.provinceId].center;
+        final to = engine.provinces[d.path.first].center;
+        if ((from.dx - to.dx).abs() > engine.mapWidth * 0.5) continue;
+        final isAttack = engine.areAtWar(d.countryId, engine.provinces[d.path.first].controllerId);
+        arrowPaint.color = isAttack ? const Color(0xFFEF4444) : const Color(0xFF22C55E);
+        canvas.drawLine(from + const Offset(0, 1.2), to + const Offset(0, 1.2), arrowShadow);
+        canvas.drawLine(from, to, arrowPaint);
+        _drawArrowHead(canvas, from, to, arrowPaint.color, (4.8 / zoomScale).clamp(1.6, 5.5));
+      }
+
+      // 8. 2.5D Unit counters grouped by province
+      final divsByProv = <int, List<Division>>{};
+      for (final d in engine.divisions) {
+        divsByProv.putIfAbsent(d.provinceId, () => []).add(d);
+      }
+
+      final badgeScale = (1.0 / sqrt(zoomScale)).clamp(0.32, 1.05);
+      for (final entry in divsByProv.entries) {
+        final prov = engine.provinces[entry.key];
+        final list = entry.value;
+        final first = list.first;
+        final cColor = engine.countries[first.countryId]?.color ?? Colors.grey;
+        final isSelected = list.any((d) => engine.selectedDivisionIds.contains(d.id));
+        final avgOrg = list.fold<double>(0, (s, d) => s + d.org / d.maxOrg) / list.length;
+        final avgHp = list.fold<double>(0, (s, d) => s + d.hp / d.maxHp) / list.length;
+        final anyLowSupply = list.any((d) => d.isLowSupply);
+
+        _drawArmyCounter(
+          canvas: canvas,
+          pos: prov.center,
+          count: list.length,
+          shortCode: first.type.shortCode,
+          color: cColor,
+          isPlayer: first.countryId == engine.playerCountryId,
+          isSelected: isSelected,
+          orgRatio: avgOrg.clamp(0.0, 1.0),
+          hpRatio: avgHp.clamp(0.0, 1.0),
+          lowSupply: anyLowSupply,
+          scale: badgeScale,
+        );
+      }
+
+      // 9. Battle indicators
+      for (final b in engine.battles) {
+        final pos = engine.provinces[b.provinceId].center + Offset(0, -11 * badgeScale);
+        final rad = 6.8 * badgeScale;
+        canvas.drawCircle(pos + Offset(0, 1.2 * badgeScale), rad + 1.4 * badgeScale, Paint()..color = Colors.black87);
+
+        final atkPaint = Paint()..color = const Color(0xFF22C55E);
+        final defPaint = Paint()..color = const Color(0xFFEF4444);
+        final rect = Rect.fromCircle(center: pos, radius: rad);
+        canvas.drawArc(rect, -pi / 2, 2 * pi * b.attackerAdvantage, true, atkPaint);
+        canvas.drawArc(rect, -pi / 2 + 2 * pi * b.attackerAdvantage, 2 * pi * (1 - b.attackerAdvantage), true, defPaint);
+      }
+    }
+  }
+
+  void _drawProvinceCities(Canvas canvas) {
+    final dotR = (2.2 / sqrt(zoomScale)).clamp(0.7, 2.4);
+    final fontSize = (5.8 / sqrt(zoomScale)).clamp(2.4, 7.2);
+    final urbanPaint = Paint()..color = const Color(0xFFFDE047);
+    final townPaint = Paint()..color = const Color(0xFFD1D5DB);
+    final strokeP = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..color = const Color(0x88000000)
-      ..strokeWidth = (3.0 / zoomScale).clamp(1.0, 4.0);
-    final arrowPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = (2.2 / zoomScale).clamp(0.8, 3.0);
+      ..color = Colors.black
+      ..strokeWidth = (0.7 / sqrt(zoomScale)).clamp(0.25, 0.9);
 
-    for (final d in engine.divisions) {
-      if (d.path.isEmpty) continue;
-      final from = engine.provinces[d.provinceId].center;
-      final to = engine.provinces[d.path.first].center;
-      if ((from.dx - to.dx).abs() > engine.mapWidth * 0.5) continue;
-      final isAttack = engine.areAtWar(d.countryId, engine.provinces[d.path.first].controllerId);
-      arrowPaint.color = isAttack ? const Color(0xFFEF4444) : const Color(0xFF22C55E);
-      canvas.drawLine(from + const Offset(0, 1.2), to + const Offset(0, 1.2), arrowShadow);
-      canvas.drawLine(from, to, arrowPaint);
-      _drawArrowHead(canvas, from, to, arrowPaint.color, (4.8 / zoomScale).clamp(1.6, 5.5));
-    }
+    for (final p in engine.provinces) {
+      if (p.area < 6.0 && !p.isCapital && p.terrain != TerrainType.urban) continue;
+      final isUrban = p.terrain == TerrainType.urban || p.isCapital;
+      if (isUrban) {
+        final rect = Rect.fromCenter(center: p.center, width: dotR * 2.1, height: dotR * 2.1);
+        canvas.drawRect(rect, urbanPaint);
+        canvas.drawRect(rect, strokeP);
+      } else {
+        canvas.drawCircle(p.center, dotR * 0.8, townPaint);
+        canvas.drawCircle(p.center, dotR * 0.8, strokeP);
+      }
 
-    // 8. 2.5D Unit counters grouped by province
-    final divsByProv = <int, List<Division>>{};
-    for (final d in engine.divisions) {
-      divsByProv.putIfAbsent(d.provinceId, () => []).add(d);
-    }
-
-    final badgeScale = (1.0 / sqrt(zoomScale)).clamp(0.32, 1.05);
-    for (final entry in divsByProv.entries) {
-      final prov = engine.provinces[entry.key];
-      final list = entry.value;
-      final first = list.first;
-      final cColor = engine.countries[first.countryId]?.color ?? Colors.grey;
-      final isSelected = list.any((d) => engine.selectedDivisionIds.contains(d.id));
-      final avgOrg = list.fold<double>(0, (s, d) => s + d.org / d.maxOrg) / list.length;
-      final avgHp = list.fold<double>(0, (s, d) => s + d.hp / d.maxHp) / list.length;
-      final anyLowSupply = list.any((d) => d.isLowSupply);
-
-      _drawArmyCounter(
-        canvas: canvas,
-        pos: prov.center,
-        count: list.length,
-        shortCode: first.type.shortCode,
-        color: cColor,
-        isPlayer: first.countryId == engine.playerCountryId,
-        isSelected: isSelected,
-        orgRatio: avgOrg.clamp(0.0, 1.0),
-        hpRatio: avgHp.clamp(0.0, 1.0),
-        lowSupply: anyLowSupply,
-        scale: badgeScale,
-      );
-    }
-
-    // 9. Battle indicators
-    for (final b in engine.battles) {
-      final pos = engine.provinces[b.provinceId].center + Offset(0, -11 * badgeScale);
-      final rad = 6.8 * badgeScale;
-      canvas.drawCircle(pos + Offset(0, 1.2 * badgeScale), rad + 1.4 * badgeScale, Paint()..color = Colors.black87);
-
-      final atkPaint = Paint()..color = const Color(0xFF22C55E);
-      final defPaint = Paint()..color = const Color(0xFFEF4444);
-      final rect = Rect.fromCircle(center: pos, radius: rad);
-      canvas.drawArc(rect, -pi / 2, 2 * pi * b.attackerAdvantage, true, atkPaint);
-      canvas.drawArc(rect, -pi / 2 + 2 * pi * b.attackerAdvantage, 2 * pi * (1 - b.attackerAdvantage), true, defPaint);
+      if (zoomScale >= 2.2 || isUrban) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: p.name,
+            style: TextStyle(
+              color: isUrban ? const Color(0xFFF8FAFC) : const Color(0xCCCBD5E1),
+              fontSize: fontSize,
+              fontWeight: isUrban ? FontWeight.w700 : FontWeight.w500,
+              shadows: const [Shadow(color: Colors.black, blurRadius: 2.5)],
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(p.center.dx - tp.width / 2, p.center.dy + dotR * 1.6));
+      }
     }
   }
 
